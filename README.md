@@ -54,6 +54,7 @@
    - **每天新词**可选 10 / 20 / 30 / 50 / 100 / 200 / 不限。选“不限”后可继续学完未学词；每轮仍按所选词数安排，想一次学完可把每轮词数设为“全部”。
    - **全部过一遍**覆盖整个生词本，**练这组**覆盖该组全部词条，不再截取前 20 / 30 个。每轮重新随机排序，轮内不重复。
    - 大词表每次准备 20 个词的语境句，自动接上下一批，进度显示本轮总词数。加载或保存失败可以重试；没有可用语境句的词会在结束页明确列出，不计作已练。
+   - 练完一轮，结束页可以 **再练一遍**（刚才练到的词，换个顺序，练法不变），有没拼对的词时还可以 **只练没拼对的**。同一天再练不改复习排程。
    - **练法：语境句 / 纯单词**（首页切换，记在本机）。**纯单词**不用语境句、不调 AI，只读单词或词组本身，照川打的方式一个字母一个字母地拼：
      - 默认常驻显示中文释义（区分 right / write 这种同音词，不算看提示），字母格提示词长；
      - 不区分大小写，弯撇号当作 `'`，空格、连字符、撇号的位置直接显示，不用打；
@@ -102,7 +103,7 @@ scripts/build_dict.py   把 ECDICT 预处理成 data/dict.sqlite
 scripts/build_mobile_dict.py  生成手机版的精简词典 mobile/dict/，并从 Python 导出共享常量 mobile/lib/shared.js
 scripts/build_site.py   拼出手机网页版 dist/site/（GitHub Actions 推送后自动发布到 Pages）
 mobile/      手机网页版：boot.js 启动；lib/ 里是 Python 后端的 JS 移植（识别、AI、复习、本地接口）；vendor/ 是打包好的 Claude 官方 SDK
-tests/mobile/  手机版本地接口测试（node --test tests/mobile/，含分组和 IndexedDB 升级）、与 Python 版的识别对拍（node tests/mobile/parity.mjs）、
+tests/mobile/  手机版本地接口测试（node --test tests/mobile/，含分组、IndexedDB 升级、网站构建的版本号）、与 Python 版的识别对拍（node tests/mobile/parity.mjs）、
                Mac 和手机学习记录互导对拍（node tests/mobile/backup-parity.mjs）
 scripts/setup.sh        Mac 一键安装
 scripts/setup.ps1       Windows 一键安装（顺带建桌面、开始菜单快捷方式）
@@ -110,7 +111,7 @@ scripts/build_mac_app.py  生成 Mac 快捷入口 川听.app
 scripts/make_ico.py     生成 Windows 图标 assets/chuanting.ico（在 Mac 上跑）
 tests/run_tests.py      自测（115 项；加 --tts 会联网测语音和 MP3）
 tests/test_sessions.py  练习范围、随机顺序、词数设置、分批完整性、纯单词模式、分组和备份合并回归测试
-tests/session-flow.test.js  浏览器练习状态流回归（加载/保存重试、跨批次和结束统计、纯单词评分）
+tests/session-flow.test.js  浏览器练习状态流回归（加载/保存重试、跨批次和结束统计、纯单词评分、再练一遍）
 tests/typer.test.js     纯单词拼写器（重打、占位符、偷看、照着打）
 ```
 

@@ -620,6 +620,9 @@ async function nextCard() {
   }
 }
 
+// 结束页的“再练一遍”：刚才练到的词（纯单词还是语境句照旧），随机换个顺序再来；同一天再练不改复习排程
+const REDO = { keys: [], miss: [], drill: 'context' };
+
 function showDone() {
   $('#practice-run').hidden = true;
   $('#practice-done').hidden = false;
@@ -631,6 +634,11 @@ function showDone() {
   $('#done-summary').innerHTML = `<p>本轮计划 <b>${P.total}</b> 个，实际练了 <b>${P.results.length}</b> 个，一次拼对 <b>${right}</b> 个。</p>` +
     (wrong.length ? `<p class="muted">没拼出来的：${wrong.map((r) => esc(r.key)).join('、')}。明天会再出现。</p>` : '') +
     (P.skipped.length ? `<p class="muted">未练到 ${P.skipped.length} 个（词条已移除或没有可用语境句）：${P.skipped.map(esc).join('、')}。可在生词本重新生成语境句后再练。</p>` : '');
+  Object.assign(REDO, { keys: P.results.map((r) => r.key), miss: P.results.filter((r) => r.grade < 3).map((r) => r.key), drill: P.drill });
+  $('#again').hidden = !REDO.keys.length;
+  $('#again').textContent = `再练一遍（${REDO.keys.length} 个）`;
+  $('#again-miss').hidden = !REDO.miss.length || REDO.miss.length === REDO.keys.length;
+  $('#again-miss').textContent = `只练没拼对的（${REDO.miss.length} 个）`;
 }
 
 $('#answer-form').addEventListener('submit', (e) => { e.preventDefault(); checkAnswer(); });
@@ -644,6 +652,8 @@ $('#quit').addEventListener('click', () => {
   TypeInput.blur();
   $('#practice-run').hidden = true; $('#practice-home').hidden = false; loadHome();
 });
+$('#again').addEventListener('click', () => startSession('all', REDO.keys, REDO.drill));
+$('#again-miss').addEventListener('click', () => startSession('all', REDO.miss, REDO.drill));
 $('#back-home').addEventListener('click', () => { $('#practice-done').hidden = true; $('#practice-home').hidden = false; loadHome(); });
 for (const [btn, el] of [['show-text', 'c-text'], ['show-zh', 'c-zh'], ['show-first', 'c-first']]) {
   $('#' + btn).addEventListener('click', () => {

@@ -84,6 +84,9 @@ test('full session crosses every batch and completes all 143 unique words', asyn
   assert.equal(h.requests.length, 8);
   assert.equal(h.element('#practice-done').hidden, false);
   assert.match(h.element('#done-summary').innerHTML, /实际练了 <b>143<\/b>/);
+  assert.equal(h.element('#again').hidden, false);
+  assert.equal(h.element('#again').textContent, '再练一遍（143 个）');
+  assert.equal(h.element('#again-miss').hidden, true, '全拼对了就不显示“只练没拼对的”');
 });
 
 test('batch failure retries the same keys without advancing or dropping words', async () => {
@@ -200,4 +203,21 @@ test('pure-word drill: requests carry drill, typing grades mistakes, peeks and g
   const reviews = h.bodies.filter(([k]) => k === 'review').map(([, b]) => b);
   assert.deepEqual(reviews.map(b => [b.key, b.mistakes, b.hinted, b.peeked, b.ctxId]),
     [['term0', 1, false, false, null], ['term1', 0, true, false, null], ['term2', 0, false, true, null]]);
+
+  // 结束页：再练一遍（还是纯单词），或者只练没拼对的
+  await h.nextCard();
+  assert.equal(h.element('#practice-done').hidden, false);
+  assert.equal(h.element('#again').textContent, '再练一遍（3 个）');
+  assert.equal(h.element('#again-miss').hidden, false);
+  assert.equal(h.element('#again-miss').textContent, '只练没拼对的（1 个）');
+  h.bodies.length = 0;
+  await h.element('#again').handlers.click();
+  assert.deepEqual(h.bodies[0], ['plan', { mode: 'all', limit: 100, keys: ['term0', 'term1', 'term2'], drill: 'word' }]);
+  assert.equal(h.P.drill, 'word');
+  assert.equal(h.P.cur.card.key, 'term0');
+  assert.equal(h.element('#practice-run').hidden, false);
+  h.bodies.length = 0;
+  await h.element('#again-miss').handlers.click();
+  assert.deepEqual(h.bodies[0][1].keys, ['term2']);
+  assert.equal(h.P.total, 1);
 });

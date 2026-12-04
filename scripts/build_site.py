@@ -4,10 +4,13 @@
 - <html> 加上 class="mobile-web"（隐藏 Mac 专用的功能，显示手机专用的）
 - 在 app.js 之前声明“本地模式”，之后加载 mobile/boot.js（浏览器里的本地接口）
 - 加上 PWA 清单、苹果主屏幕图标，以及 no-referrer（在线朗读接口要求不带来源网址）
+- 页面引用的脚本、样式和脚本之间的 import 都带上 ?v=版本号：页面和脚本永远是同一版，
+  不会出现“页面是新的、脚本还是离线缓存里的旧版”（那样新按钮点了没反应）
 
 只用 Python 标准库，GitHub Actions 里也能跑。用法：python3 -I scripts/build_site.py [输出目录]
 """
 import hashlib
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -37,7 +40,15 @@ setTimeout(() => window.__ctFail('川听加载得有点慢，可能是网络不�
 </script>
 """
 AFTER_APP = """
-<script type="module" src="boot.js" onerror="window.__ctFail('川听有文件没下载成功，请检查网络后重新加载。')"></script>"""
+<script type="module" src="boot.js?v=__V__" onerror="window.__ctFail('川听有文件没下载成功，请检查网络后重新加载。')"></script>"""
+
+
+# 相对路径的 ES 模块：import … from './x.js'、import('../x.js')
+MODULE_REF = re.compile(r"""(\b(?:from|import)\s*\(?\s*)(['"])(\.{1,2}/[^'"?]+?\.js)\2""")
+
+
+def stamp_modules(text: str, version: str) -> tuple[str, int]:
+    return MODULE_REF.subn(lambda m: f"{m[1]}{m[2]}{m[3]}?v={version}{m[2]}", text)
 
 
 def main() -> None:
@@ -67,7 +78,24 @@ def main() -> None:
         h.update(f.relative_to(OUT).as_posix().encode())
         h.update(f.read_bytes())
     version = h.hexdigest()[:12]
+
+    # 给页面引用的文件和脚本之间的 import 盖上版本号
+    for ref in ('href="app.css"', 'src="typer.js"', 'src="app.js"'):
+        assert html.count(ref) == 1, ref
+        html = html.replace(ref, f'{ref[:-1]}?v={version}"')
+    html = html.replace("__V__", version)
+    (OUT / "index.html").write_text(html, encoding="utf-8")
+    versioned = ["app.css", "app.js", "typer.js", "boot.js"]
+    for f in [OUT / "boot.js", *sorted((OUT / "lib").glob("*.js"))]:
+        text, _ = stamp_modules(f.read_text(encoding="utf-8"), version)
+        f.write_text(text, encoding="utf-8")
+        if f.parent.name == "lib":
+            versioned.append(f"lib/{f.name}")
+    assert "?v=" in (OUT / "boot.js").read_text(encoding="utf-8")
+
     sw = (mobile / "sw.js").read_text(encoding="utf-8").replace("__VERSION__", version)
+    assert "/*__VERSIONED__*/" in sw
+    sw = sw.replace("/*__VERSIONED__*/", ", ".join(f"'{v}?v={version}'" for v in versioned))
     (OUT / "sw.js").write_text(sw, encoding="utf-8")
     (OUT / ".nojekyll").write_text("", encoding="utf-8")
     size = sum(p.stat().st_size for p in OUT.rglob("*") if p.is_file())
