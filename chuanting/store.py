@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import sqlite3
 import sys
 import threading
@@ -58,6 +59,8 @@ CREATE TABLE IF NOT EXISTS contexts(
 CREATE INDEX IF NOT EXISTS contexts_key ON contexts(key);
 CREATE TABLE IF NOT EXISTS known(key TEXT PRIMARY KEY, added REAL);
 CREATE TABLE IF NOT EXISTS log(day TEXT, key TEXT, grade INT, mistakes INT, at REAL);
+CREATE TABLE IF NOT EXISTS groups(id TEXT PRIMARY KEY, name TEXT, created REAL);
+CREATE TABLE IF NOT EXISTS group_items(group_id TEXT, key TEXT, added REAL, PRIMARY KEY(group_id, key));
 """
 
 _lock = threading.RLock()
@@ -187,6 +190,7 @@ def set_known(key: str, on: bool) -> None:
     if on:
         tx("INSERT OR IGNORE INTO known VALUES(?,?)", (key, time.time()))
         tx("DELETE FROM items WHERE key=?", (key,))
+        tx("DELETE FROM group_items WHERE key=?", (key,))
     else:
         tx("DELETE FROM known WHERE key=?", (key,))
 
@@ -244,6 +248,81 @@ def list_items() -> list[dict]:
 
 def remove_item(key: str) -> None:
     tx("DELETE FROM items WHERE key=?", (key,))
+    tx("DELETE FROM group_items WHERE key=?", (key,))
+
+
+# ---------- 我的分组 ----------
+# 组号用 g_ 加 12 位随机字符：Mac 和手机各自新建的组，导入合并时不会撞号。手机版（mobile/lib/local-api.js）返回同样的格式。
+
+MAX_GROUPS = 200  # 和川词一致
+GROUP_NAME_MAX = 30
+_ID_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789"
+
+
+def new_group_id() -> str:
+    return "g_" + "".join(secrets.choice(_ID_CHARS) for _ in range(12))
+
+
+def valid_group_id(gid) -> bool:
+    return isinstance(gid, str) and gid.startswith("g_") and 3 <= len(gid) <= 40 and gid[2:].isalnum()
+
+
+def clean_group_name(name) -> str:
+    name = " ".join(str(name or "").split())
+    if not name:
+        raise ValueError("分组名不能为空")
+    return name[:GROUP_NAME_MAX]
+
+
+def list_groups() -> list[dict]:
+    groups = q("SELECT id, name, created FROM groups ORDER BY created, id")
+    members: dict[str, list[str]] = {}
+    for r in q("SELECT group_id, key FROM group_items ORDER BY added, key"):
+        members.setdefault(r["group_id"], []).append(r["key"])
+    return [{**g, "keys": members.get(g["id"], [])} for g in groups]
+
+
+def get_group(gid: str) -> dict | None:
+    return next((g for g in list_groups() if g["id"] == gid), None)
+
+
+def create_group(name, keys: list[str] | None = None, gid: str | None = None, created: float | None = None) -> dict:
+    name = clean_group_name(name)
+    if q("SELECT COUNT(*) n FROM groups")[0]["n"] >= MAX_GROUPS:
+        raise ValueError(f"最多 {MAX_GROUPS} 个分组")
+    if not valid_group_id(gid) or q("SELECT 1 FROM groups WHERE id=?", (gid,)):
+        gid = new_group_id()
+    tx("INSERT INTO groups VALUES(?,?,?)", (gid, name, created or time.time()))
+    add_to_group(gid, keys or [])
+    return get_group(gid)
+
+
+def rename_group(gid: str, name) -> dict | None:
+    name = clean_group_name(name)
+    tx("UPDATE groups SET name=? WHERE id=?", (name, gid))
+    return get_group(gid)
+
+
+def delete_group(gid: str) -> None:
+    """只删组，不删组里的词"""
+    tx("DELETE FROM group_items WHERE group_id=?", (gid,))
+    tx("DELETE FROM groups WHERE id=?", (gid,))
+
+
+def add_to_group(gid: str, keys: list[str]) -> int:
+    """只收生词本里有的词；已在组里的不重复加"""
+    have = {r["key"] for r in q("SELECT key FROM items")}
+    t, n = time.time(), 0
+    for i, key in enumerate(dict.fromkeys(keys)):
+        if key in have:
+            # 同一批加入的词按勾选顺序排，added 递增一点点
+            n += tx("INSERT OR IGNORE INTO group_items VALUES(?,?,?)", (gid, key, t + i * 1e-6)).rowcount
+    return n
+
+
+def remove_from_group(gid: str, keys: list[str]) -> None:
+    for key in set(keys):
+        tx("DELETE FROM group_items WHERE group_id=? AND key=?", (gid, key))
 
 
 def examples_of(key: str) -> list[dict]:
@@ -347,7 +426,8 @@ def export_backup() -> dict:
                           "source": c["source"], "used": c["used"]} for c in contexts_of(it["key"])],
         })
     return {"format": "chuanting-backup/1", "exportedAt": time.strftime("%Y-%m-%dT%H:%M:%S"), "app": "mac", "items": items,
-            "known": q("SELECT key, added FROM known"), "log": q("SELECT day, key, grade, mistakes, at FROM log")}
+            "known": q("SELECT key, added FROM known"), "log": q("SELECT day, key, grade, mistakes, at FROM log"),
+            "groups": list_groups()}
 
 
 def import_backup(data: dict) -> dict:
@@ -392,4 +472,32 @@ def import_backup(data: dict) -> dict:
         if (l.get("day"), l.get("key"), l.get("at")) not in seen:
             tx("INSERT INTO log VALUES(?,?,?,?,?)", (l["day"], l["key"], l["grade"], l.get("mistakes", 0), l["at"]))
             logs += 1
-    return {"added": added, "updated": updated, "logs": logs}
+    return {"added": added, "updated": updated, "logs": logs, "groups": import_groups(data.get("groups"))}
+
+
+def import_groups(groups) -> int:
+    """分组合并：先按组号、再按同名找已有的组，成员取并集；不在生词本里或已标为“已会”的词不收。
+    旧备份没有 groups 字段，什么也不做；同一个文件导入几次结果都一样。返回新建的组数。"""
+    if not isinstance(groups, list):
+        return 0
+    created = 0
+    known = {r["key"] for r in q("SELECT key FROM known")}
+    for src in groups:
+        if not isinstance(src, dict):
+            continue
+        try:
+            name = clean_group_name(src.get("name"))
+        except ValueError:
+            continue
+        keys = [k for k in src.get("keys") or [] if isinstance(k, str) and k not in known]
+        mine = list_groups()
+        target = next((g for g in mine if g["id"] == src.get("id")), None) or next((g for g in mine if g["name"] == name), None)
+        if target:
+            add_to_group(target["id"], keys)
+            continue
+        try:
+            create_group(name, keys, gid=src.get("id"), created=src.get("created") if isinstance(src.get("created"), (int, float)) else None)
+            created += 1
+        except ValueError:
+            break  # 分组数到上限了
+    return created

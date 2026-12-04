@@ -54,8 +54,24 @@
    - **每天新词**可选 10 / 20 / 30 / 50 / 100 / 200 / 不限。选“不限”后可继续学完未学词；每轮仍按所选词数安排，想一次学完可把每轮词数设为“全部”。
    - **全部过一遍**覆盖整个生词本，**练这组**覆盖该组全部词条，不再截取前 20 / 30 个。每轮重新随机排序，轮内不重复。
    - 大词表每次准备 20 个词的语境句，自动接上下一批，进度显示本轮总词数。加载或保存失败可以重试；没有可用语境句的词会在结束页明确列出，不计作已练。
+   - **练法：语境句 / 纯单词**（首页切换，记在本机）。**纯单词**不用语境句、不调 AI，只读单词或词组本身，照川打的方式一个字母一个字母地拼：
+     - 默认常驻显示中文释义（区分 right / write 这种同音词，不算看提示），字母格提示词长；
+     - 不区分大小写，弯撇号当作 `'`，空格、连字符、撇号的位置直接显示，不用打；
+     - 词组里的 sb / sth / sb's / sth's / one's / oneself 显示成灰色的 `[sb]`，光标跳过，只拼实词，朗读时照常读成 somebody / something；
+     - 打错一个字母：单词整词重打，词组只重打打错的那个词；
+     - 评分和语境句模式一样：一次拼对算“记得”，错一两次或按 `Tab` 偷看算“模糊”，错满 3 次或点“不会”（`⇧↵`）算“忘记”，接着显示答案，照着打一遍才进入下一个；
+     - 纯单词模式不练整句（整句先去掉再按每轮词数取词）。`Esc` 重听，拼完后 `Enter` 下一个；
+     - 手机上点字母格弹出键盘，练习时底部标签栏收起；用中文输入法打字不算错，只提示切换到英文键盘。
 4. **导出 MP3 听力包**：每个词依次是：挖空句 → 停顿 → 答案和字母拼读 → 完整句 → 中文意思。适合通勤时听。
-5. **生词本 → 导出到川词**：生成 `wordbook/1` 格式的文件，可以导入川词。
+5. **生词本**：
+   - **分组方式**：我的分组 / 按添加时间 / 按来源文档 / 按类型 / 不分组。按添加时间分组时，一周以内按天，更早的按月合并（跨年写成“2025年11月”）。
+   - **大组切小组**：每 10 / 20 / 30 / 50 个一组（默认 20）。组里先按加入时间从早到晚排好再切，新加的词不会让已有小组的成员挪位；新的小组显示在上面。
+   - **组进度**：每组显示“已学 x/N · 今天到期 y · 已掌握 z”和一条进度条（记忆稳定性到 60 天算掌握）。
+   - **折叠**：每组可以折叠，记在本机；有“全部折叠 / 全部展开”。组多的时候默认只展开第一组。
+   - **我的分组**：可以新建、改名、删除（删分组不删词）。点“多选”勾选词，从底部操作栏加入分组、移出分组，或者直接练所选的词；点开单个词也能加入分组。不在任何分组里的词归到“未分组”。删词或标为“已会”时，会自动从所有分组里拿掉。
+   - 每组都能“练这组”，可选语境句或纯单词。
+6. **生词本 → 导出到川词**：生成 `wordbook/1` 格式的文件，可以导入川词；“我的分组”按组名一起带过去。
+7. **设置 → 导出 / 导入学习记录**：Mac 版和手机网页版用同一种文件（`chuanting-backup/1`），可以互相导入。文件里带着“我的分组”：合并时先按组号、再按同名找已有的组，成员取并集，不在生词本里或已标为“已会”的词不收；同一个文件导入几次结果都一样，旧文件没有分组也照样能导入。
 
 ## AI 来源
 
@@ -79,21 +95,23 @@ chuanting/   后端（FastAPI）
   srs.py       FSRS-5（与川打 srs.js 同一套公式和参数）
   store.py     SQLite 和设置
   server.py    接口
-web/         网页（原生 JS，支持深色模式）
+web/         网页（原生 JS，支持深色模式）；typer.js 是纯单词模式的拼写器和手机输入框
   fonts/       Funnel Display / Funnel Sans / DM Mono（本地，SIL OFL）
   icons/       taste-skill icons.mjs 下载的图标，来源见 icons-credits.json
 scripts/build_dict.py   把 ECDICT 预处理成 data/dict.sqlite
 scripts/build_mobile_dict.py  生成手机版的精简词典 mobile/dict/，并从 Python 导出共享常量 mobile/lib/shared.js
 scripts/build_site.py   拼出手机网页版 dist/site/（GitHub Actions 推送后自动发布到 Pages）
 mobile/      手机网页版：boot.js 启动；lib/ 里是 Python 后端的 JS 移植（识别、AI、复习、本地接口）；vendor/ 是打包好的 Claude 官方 SDK
-tests/mobile/  手机版本地接口测试（node --test tests/mobile/）和与 Python 版的识别对拍（node tests/mobile/parity.mjs）
+tests/mobile/  手机版本地接口测试（node --test tests/mobile/，含分组和 IndexedDB 升级）、与 Python 版的识别对拍（node tests/mobile/parity.mjs）、
+               Mac 和手机学习记录互导对拍（node tests/mobile/backup-parity.mjs）
 scripts/setup.sh        Mac 一键安装
 scripts/setup.ps1       Windows 一键安装（顺带建桌面、开始菜单快捷方式）
 scripts/build_mac_app.py  生成 Mac 快捷入口 川听.app
 scripts/make_ico.py     生成 Windows 图标 assets/chuanting.ico（在 Mac 上跑）
-tests/run_tests.py      自测（111 项；加 --tts 会联网测语音和 MP3）
-tests/test_sessions.py  练习范围、随机顺序、词数设置和分批完整性回归测试
-tests/session-flow.test.js  浏览器练习状态流回归（加载/保存重试、跨批次和结束统计）
+tests/run_tests.py      自测（115 项；加 --tts 会联网测语音和 MP3）
+tests/test_sessions.py  练习范围、随机顺序、词数设置、分批完整性、纯单词模式、分组和备份合并回归测试
+tests/session-flow.test.js  浏览器练习状态流回归（加载/保存重试、跨批次和结束统计、纯单词评分）
+tests/typer.test.js     纯单词拼写器（重打、占位符、偷看、照着打）
 ```
 
 数据保存在：Mac `~/Library/Application Support/川听/`，Windows `%APPDATA%\川听\`（数据库、设置、语音缓存、导出的 MP3）。后台运行的日志：Mac 在 `~/Library/Logs/川听.log`，Windows 在数据目录里的 `川听.log`。设置文件里有 API Key。
@@ -131,7 +149,8 @@ powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
 
 - taste-skill UI 片段：voice 的波形条（播放器）、stat 的柱状图（最近 14 天练习次数）
 - react-bits：DecryptedText（揭晓答案时字母乱跳后落定）、CountUp（数字滚动）：参考它们的效果，用原生 JS 重写（没有引入 React）
-- 图标：Lucide 线性图标、DeepSeek 和 Claude 的官方标志、Word / Markdown / TXT 文件图标（taste-skill icons.mjs）
+- 图标：Lucide 线性图标、DeepSeek 和 Claude 的官方标志、Word / Markdown / TXT 文件图标（taste-skill icons.mjs；折叠、新建分组、多选、键盘四个是照 Lucide 官方路径手写的）
+- 纯单词模式的字母格、逐字母判定和手机输入框照搬自川打（ChuanDa）
 
 视觉氛围按“朦胧柔焦美”参考：低饱和粉蓝光晕在底层缓慢漂移，侧栏、列表和卡片是磨砂玻璃，全屏一层很淡的胶片颗粒，主按钮和播放键带粉蓝光晕，大标题后有错位叠影；练习时侧栏和进度退到朦胧里只留卡片清晰，悬停列表时其余行变朦胧，内容出现时从模糊对焦，换卡片带横向运动模糊。正文对比度不降；减少动态效果时动画全停。
 

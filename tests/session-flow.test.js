@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-function harness(count = 143, skipped = []) {
+function harness(count = 143, skipped = [], { syncTimers = false } = {}) {
   const elements = new Map();
   const element = (selector) => {
     if (!elements.has(selector)) elements.set(selector, {
@@ -14,13 +14,13 @@ function harness(count = 143, skipped = []) {
       textContent: '', innerHTML: '', style: {}, dataset: {}, handlers: {}, scrollHeight: 20,
       classList: { add() {}, remove() {}, toggle() {} },
       addEventListener(type, fn) { this.handlers[type] = fn; },
-      setAttribute() {}, toggleAttribute() {}, focus() {}, select() {},
+      setAttribute() {}, toggleAttribute() {}, focus() {}, blur() {}, select() {},
       querySelector: element, querySelectorAll: () => [],
     });
     return elements.get(selector);
   };
   const keys = Array.from({ length: count }, (_, i) => `term${i}`);
-  const requests = [], reviews = [];
+  const requests = [], reviews = [], bodies = [];
   const faults = { batch: null, review: false, pendingReview: null, pendingBatch: null };
   const cfg = { study: { session_size: 100, read_mode: 'show' } };
   const json = (data, ok = true) => ({ ok, status: ok ? 200 : 503,
@@ -31,12 +31,16 @@ function harness(count = 143, skipped = []) {
     if (url === '/api/stats') return json({ due: count, new: 0, items: count, learnedToday: 0,
       dailyNew: 20, mastered: 0, today: 0, history: Array.from({ length: 14 }, () => ({ day: '2026-11-09', n: 0 })) });
     if (url === '/api/session/plan') {
+      bodies.push(['plan', body]);
       const selected = body.keys || keys;
-      return json({ keys: selected, total: selected.length, readMode: 'show' });
+      return json({ keys: selected, total: selected.length, readMode: 'show', drill: body.drill || 'context' });
     }
     if (url === '/api/session') {
       requests.push(body.keys);
+      bodies.push(['session', body]);
       if (faults.pendingBatch) await faults.pendingBatch;
+      if (body.drill === 'word') return json({ cards: body.keys.map(key => ({ key, kind: 'word', drill: 'word', answer: [key],
+        sentence: '', segments: [], translation: '测试', meaning: '测试', spoken_key: key, ctxId: null })), warnings: [], skipped: [] });
       if (faults.batch === body.keys[0]) { faults.batch = null; return json({ error: 'test load failure' }, false); }
       return json({ cards: body.keys.filter(k => !skipped.includes(k)).map(key => ({ key, kind: 'word',
         answer: [key], sentence: `Use ${key} today.`, segments: [{ t: 'Use ' }, { blank: key }, { t: ' today.' }],
@@ -46,6 +50,7 @@ function harness(count = 143, skipped = []) {
       if (faults.pendingReview) await faults.pendingReview;
       if (faults.review) { faults.review = false; return json({ error: 'test save failure' }, false); }
       reviews.push(body.key);
+      bodies.push(['review', body]);
       return json({ grade: body.peeked ? 1 : 3, state: { due: '2026-11-10' } });
     }
     if (url === '/api/known') return json({ ok: true });
@@ -54,12 +59,14 @@ function harness(count = 143, skipped = []) {
   const context = vm.createContext({ document: { querySelector: element, querySelectorAll: () => [],
     body: element('body'), addEventListener() {} }, fetch,
     matchMedia: () => ({ matches: true }), location: { hash: '' }, history: { replaceState() {} },
-    setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0, clearInterval() {}, console });
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../web/app.js'), 'utf8') +
-    '\nglobalThis.testAPI = { P, startSession, nextCard, finish, Audio_ };', context);
+    setTimeout: syncTimers ? (fn) => { fn(); return 0; } : () => 0, clearTimeout() {}, setInterval: () => 0, clearInterval() {}, console });
+  // typer.js 和 app.js 在页面上是两个普通 <script>，共用全局作用域；这里按同样的顺序拼起来执行
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../web/typer.js'), 'utf8') + '\n' +
+    fs.readFileSync(path.join(__dirname, '../web/app.js'), 'utf8') +
+    '\nglobalThis.testAPI = { P, startSession, nextCard, finish, Audio_, typeChar, giveUp, peekTyper };', context);
   const app = context.testAPI;
   app.Audio_.playCloze = app.Audio_.prefetch = app.Audio_.say = app.Audio_.stop = () => {};
-  return { ...app, keys, element, requests, reviews, faults };
+  return { ...app, keys, element, requests, reviews, bodies, faults };
 }
 
 test('full session crosses every batch and completes all 143 unique words', async () => {
@@ -163,4 +170,34 @@ test('quitting during a batch discards the late response', async () => {
   assert.equal(h.element('#practice-run').hidden, true);
   assert.equal(h.P.cur, null);
   assert.equal(h.P.cards.length, 20);
+});
+
+test('pure-word drill: requests carry drill, typing grades mistakes, peeks and give-ups', async () => {
+  const h = harness(3, [], { syncTimers: true });
+  await h.startSession('all', null, 'word');
+  assert.equal(h.P.drill, 'word');
+  assert.deepEqual(h.bodies.filter(([k]) => k !== 'review').map(([k, b]) => [k, b.drill]), [['plan', 'word'], ['session', 'word']]);
+  assert.equal(h.element('#answer-form').hidden, true);
+  assert.equal(h.element('#typer-box').hidden, false);
+  // term0：错一次（词重打），再拼对 → 模糊
+  for (const c of 'tex') h.typeChar(c);
+  assert.equal(h.P.cur.typer.mistakes, 1);
+  for (const c of 'term0') h.typeChar(c);
+  await new Promise(r => setImmediate(r));
+  assert.equal(h.P.cur.done, true);
+  await h.nextCard();
+  // term1：偷看一眼再拼对 → 算提示
+  h.peekTyper();
+  for (const c of 'term1') h.typeChar(c);
+  await new Promise(r => setImmediate(r));
+  await h.nextCard();
+  // term2：点“不会”，照着打一遍才算完
+  h.giveUp();
+  assert.equal(h.P.cur.done, false);
+  assert.equal(h.P.cur.typer.revealed, true);
+  for (const c of 'term2') h.typeChar(c);
+  await new Promise(r => setImmediate(r));
+  const reviews = h.bodies.filter(([k]) => k === 'review').map(([, b]) => b);
+  assert.deepEqual(reviews.map(b => [b.key, b.mistakes, b.hinted, b.peeked, b.ctxId]),
+    [['term0', 1, false, false, null], ['term1', 0, true, false, null], ['term2', 0, false, true, null]]);
 });

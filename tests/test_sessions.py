@@ -192,5 +192,110 @@ class SessionsTest(unittest.TestCase):
         self.assertEqual(len(server.pick_items("all", 2)), 2)
 
 
+    # ---------- 纯单词模式（drill=word） ----------
+
+    def seed_mixed(self):
+        """前 6 个是整句，后面是单词和带占位符的词组；整句先加，所以“学新词”按加入顺序会先排到整句"""
+        sentences = [f"Sentence number {i} is here." for i in range(6)]
+        for key in sentences:
+            store.add_items([{"key": key, "kind": "sentence", "translation": "整句"}], None)
+        store.add_items([{"key": "abandon", "kind": "word", "translation": "本文：放弃；vt. 抛弃, 放弃"},
+                         {"key": "levy", "kind": "word", "translation": "本文：征收"},
+                         {"key": "look forward to sth", "kind": "phrase", "translation": "期待"},
+                         {"key": "play sth down", "kind": "phrase", "translation": "对…轻描淡写"}], None)
+        return sentences
+
+    def test_word_drill_drops_sentences_before_truncating(self):
+        sentences = self.seed_mixed()
+        # “全部过一遍”不受每轮词数限制，练完全部 4 个单词和词组
+        for mode, total in (("learn", 3), ("mix", 3), ("all", 4)):
+            plan = self.post("/api/session/plan", mode=mode, limit=3, drill="word")
+            self.assertEqual(plan["total"], total, mode)
+            self.assertEqual(plan["drill"], "word")
+            self.assertFalse(set(plan["keys"]) & set(sentences), mode)
+        # 语境句模式照旧：先排到的是整句
+        plan = self.post("/api/session/plan", mode="learn", limit=3)
+        self.assertTrue(set(plan["keys"]) <= set(sentences))
+        self.assertEqual(plan["drill"], "context")
+        # 指定词条时也去掉整句
+        plan = self.post("/api/session/plan", keys=sentences[:2] + ["levy"], drill="word")
+        self.assertEqual(plan["keys"], ["levy"])
+
+    def test_word_drill_cards_skip_ai_and_review_without_context(self):
+        self.seed_mixed()
+        with patch.object(server, "ensure_contexts", side_effect=AssertionError("纯单词模式不该生成语境句")):
+            res = self.post("/api/session", keys=["abandon", "levy", "look forward to sth"], ordered=True, drill="word")
+        cards = {c["key"]: c for c in res["cards"]}
+        self.assertEqual(res["skipped"], [])
+        self.assertEqual(cards["abandon"]["meaning"], "抛弃，放弃")  # 去掉“本文：”，只留词典第一个义项
+        self.assertEqual(cards["levy"]["meaning"], "征收")          # 没有词典释义时用语境释义
+        self.assertEqual(cards["look forward to sth"]["spoken_key"], "look forward to something")
+        for c in cards.values():
+            self.assertIsNone(c["ctxId"])
+            self.assertEqual(c["drill"], "word")
+            self.assertEqual(c["answer"], [c["key"]])
+        self.assertEqual(store.contexts_of("abandon"), [])
+        review = self.post("/api/review", key="abandon", ctxId=None, mistakes=0, peeked=False, hinted=True)
+        self.assertEqual(review["grade"], srs.HARD)
+        self.assertEqual(self.client.post("/api/session/plan", json={"drill": "sentence"}).status_code, 400)
+
+    # ---------- 我的分组 ----------
+
+    def test_groups_crud_and_cleanup(self):
+        keys = self.seed(5)
+        g = self.post("/api/groups", name="  第一   组 ", keys=[keys[0], keys[1], "not-in-book", keys[0]])
+        self.assertRegex(g["id"], r"^g_[a-z0-9]{12}$")
+        self.assertEqual(g["name"], "第一 组")
+        self.assertEqual(g["keys"], [keys[0], keys[1]])
+        self.assertEqual(self.client.post("/api/groups", json={"name": "   "}).status_code, 400)
+        self.assertEqual(self.client.patch(f"/api/groups/{g['id']}", json={"name": "新名字"}).json()["name"], "新名字")
+        g = self.post(f"/api/groups/{g['id']}/items", add=[keys[2]], remove=[keys[0]])
+        self.assertEqual(g["keys"], [keys[1], keys[2]])
+        # 删词、标为已会，都从分组里拿掉
+        self.client.delete(f"/api/item?key={keys[1]}")
+        self.post("/api/known", key=keys[2], on=True)
+        self.assertEqual(self.client.get("/api/groups").json()[0]["keys"], [])
+        self.assertEqual(self.client.delete(f"/api/groups/{g['id']}").json(), {"ok": True})
+        self.assertEqual(self.client.get("/api/groups").json(), [])
+        self.assertEqual(self.client.delete("/api/groups/g_missing").status_code, 404)
+        self.assertEqual(len(store.list_items()), 3, "删分组不删词")
+
+    def test_backup_groups_merge_by_id_then_name_and_is_idempotent(self):
+        keys = self.seed(4)
+        mine = self.post("/api/groups", name="共用", keys=[keys[0]])
+        backup = self.client.get("/api/export/backup").json()
+        self.assertEqual(backup["groups"][0]["keys"], [keys[0]])
+        incoming = {**backup, "groups": [
+            {"id": mine["id"], "name": "改过名", "keys": [keys[1], "ghost"]},       # 同组号：合并成员，不改名
+            {"id": "g_fromphone001", "name": "共用", "keys": [keys[2]]},           # 不同组号同名：并进同名组
+            {"id": "g_fromphone002", "name": "手机组", "keys": [keys[3], keys[3]]},  # 新组：保留组号
+            {"id": "bad id", "name": "", "keys": [keys[0]]},                        # 没名字：跳过
+        ], "known": backup["known"] + [{"key": keys[3], "added": 1}]}
+        r = self.post("/api/import/backup", **incoming)
+        self.assertEqual(r["groups"], 1)
+        groups = {g["name"]: g for g in self.client.get("/api/groups").json()}
+        self.assertEqual(set(groups), {"共用", "手机组"})
+        self.assertEqual(groups["共用"]["keys"], [keys[0], keys[1], keys[2]])
+        self.assertEqual(groups["手机组"]["id"], "g_fromphone002")
+        self.assertEqual(groups["手机组"]["keys"], [], "已标为已会的词不收进分组")
+        again = self.post("/api/import/backup", **incoming)
+        self.assertEqual(again["groups"], 0)
+        self.assertEqual(self.client.get("/api/groups").json(), list(groups.values()))
+        # 旧文件没有 groups 字段照样能导入
+        old = {k: v for k, v in backup.items() if k != "groups"}
+        self.assertEqual(self.post("/api/import/backup", **old)["groups"], 0)
+
+    def test_wordbook_export_carries_group_names(self):
+        keys = self.seed(3)
+        self.post("/api/groups", name="甲", keys=[keys[0], keys[1]])
+        self.post("/api/groups", name="乙", keys=[keys[1]])
+        wb = json.loads(self.client.get("/api/export/wordbook").content)
+        by_word = {e["word"]: e["groups"] for e in wb["entries"]}
+        self.assertEqual(by_word[keys[0]], ["甲"])
+        self.assertEqual(sorted(by_word[keys[1]]), ["乙", "甲"])
+        self.assertEqual(by_word[keys[2]], [])
+        self.assertCountEqual(wb["groupNames"], ["甲", "乙"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -54,6 +54,10 @@
       </div>
 
       <div class="filters">
+        <div class="drill-pick"><span>练法</span><div class="seg" id="drill-seg" role="group" aria-label="练法">
+          <button data-drill="context" class="on" aria-pressed="true"><i data-i="headphones"></i>语境句</button>
+          <button data-drill="word" aria-pressed="false"><i data-i="keyboard"></i>纯单词</button>
+        </div></div>
         <label>每轮词数 <select id="session-size" aria-label="每轮词数"><option value="20">20 个</option><option value="50">50 个</option><option value="100" selected>100 个</option><option value="200">200 个</option><option value="0">全部</option></select></label>
         <span class="muted">每轮随机排序；“全部过一遍”和“练这组”始终练完全部。</span>
       </div>
@@ -79,7 +83,7 @@
           <span class="card__line">挖空句、停顿、答案拼读、原句、中文</span>
         </button>
       </div>
-      <p class="hint-line">听到“嘀”的地方就是要填的词。<kbd>Enter</kbd> 提交，<kbd>Esc</kbd> 重听。</p>
+      <p class="hint-line" id="home-hint">听到“嘀”的地方就是要填的词。<kbd>Enter</kbd> 提交，<kbd>Esc</kbd> 重听。</p>
     </div>
 
     <div id="practice-run" hidden>
@@ -102,10 +106,20 @@
             <button class="tool" id="show-text"><i data-i="eye"></i>显示句子</button>
             <button class="tool" id="show-zh"><i data-i="languages"></i>中文提示</button>
             <button class="tool" id="show-first"><i data-i="type"></i>首字母</button>
+            <button class="tool" id="peek" hidden><i data-i="eye"></i>偷看</button>
           </div>
           <p id="c-text" class="sentence" hidden></p>
           <p id="c-zh" class="zh" hidden></p>
           <p id="c-first" class="zh mono" hidden></p>
+
+          <!-- 纯单词模式：字母格，上面盖一个透明输入框接收键盘（手机上点这里弹出键盘） -->
+          <div class="typer-box" id="typer-box" hidden>
+            <div class="typer" id="typer" aria-hidden="true"></div>
+            <input id="type-input" class="type-input" type="text" aria-label="在这里拼写听到的词" autocomplete="off" autocorrect="off"
+              autocapitalize="none" spellcheck="false" enterkeyhint="go">
+          </div>
+          <p class="ime-tip" id="ime-tip" role="status" hidden></p>
+          <p class="tap-tip" id="tap-tip" hidden>点上面的字母格，弹出键盘开始拼</p>
 
           <form id="answer-form" autocomplete="off">
             <label class="sr" for="answer">听到“嘀”的地方是什么</label>
@@ -204,13 +218,31 @@
     <div class="toolbar">
       <label class="search"><i data-i="search"></i><span class="sr">搜索生词</span><input id="w-search" placeholder="搜索单词、句子或中文"></label>
       <label class="group-sel"><span class="sr">分组</span><select id="w-group">
-        <option value="time">按添加时间分组</option><option value="doc">按来源文档分组</option>
+        <option value="mine">我的分组</option><option value="time">按添加时间分组</option><option value="doc">按来源文档分组</option>
         <option value="kind">按类型分组</option><option value="none">不分组</option>
       </select></label>
+      <label class="group-sel"><span class="sr">每组最多几个词</span><select id="w-chunk">
+        <option value="10">每 10 个一组</option><option value="20">每 20 个一组</option><option value="30">每 30 个一组</option>
+        <option value="50">每 50 个一组</option><option value="0">大组不切开</option>
+      </select></label>
+    </div>
+    <div class="toolbar toolbar--acts">
+      <button class="text-btn" id="w-select" aria-pressed="false"><i data-i="list-checks"></i>多选</button>
+      <button class="text-btn" id="w-new-group"><i data-i="folder-plus"></i>新建分组</button>
+      <button class="text-btn" id="w-fold-all"><i data-i="chevron-down"></i><span>全部折叠</span></button>
+      <span class="toolbar__gap"></span>
       <button class="btn btn--secondary" id="gen-all">为没有语境的词生成句子</button>
       <button class="btn btn--secondary" id="export-wordbook">导出到川词</button>
     </div>
     <div class="list" id="word-list"></div>
+    <div class="bottom-bar w-bar" id="w-bar" hidden>
+      <span id="w-sel-count" class="muted"></span>
+      <label class="group-sel"><span class="sr">加入分组</span><select id="w-bar-group"></select></label>
+      <button class="text-btn" id="w-bar-remove" hidden>移出分组</button>
+      <span class="w-bar__drill"><span class="muted">练所选</span>
+        <button class="text-btn" data-sel-drill="context">语境句</button><button class="text-btn" data-sel-drill="word">纯单词</button></span>
+      <button class="text-btn" id="w-bar-done">完成</button>
+    </div>
     <h2 class="group-title">已会的词 <span class="muted" id="known-count"></span></h2>
     <div class="known-list" id="known-list"></div>
   </section>
@@ -315,6 +347,7 @@
 
 <div class="toast" id="toast" role="status"></div>
 <div class="loading" id="loading" hidden><div class="spinner"></div><span id="loading-text">处理中…</span></div>
+<script src="typer.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

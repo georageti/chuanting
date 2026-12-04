@@ -1,7 +1,9 @@
 // 本机存储：浏览器里用 IndexedDB；Node 测试里用内存。所有数据只在这台手机上。
-// 表：docs（文档，自增 id）、items（生词本，key）、known（已会，key）、log（练习记录，自增）、kv（设置等）
-const STORES = { docs: { keyPath: 'id', autoIncrement: true }, items: { keyPath: 'key' }, known: { keyPath: 'key' },
-  log: { keyPath: 'id', autoIncrement: true }, kv: { keyPath: 'k' } };
+// 表：docs（文档，自增 id）、items（生词本，key）、known（已会，key）、log（练习记录，自增）、kv（设置等）、
+// groups（我的分组，{id, name, created, keys}，第 2 版加的）
+export const STORES = { docs: { keyPath: 'id', autoIncrement: true }, items: { keyPath: 'key' }, known: { keyPath: 'key' },
+  log: { keyPath: 'id', autoIncrement: true }, kv: { keyPath: 'k' }, groups: { keyPath: 'id' } };
+export const DB_VERSION = 2;
 
 export function memoryDB() {
   const data = Object.fromEntries(Object.keys(STORES).map((s) => [s, new Map()]));
@@ -23,14 +25,17 @@ export function memoryDB() {
   };
 }
 
-export function indexedDBStore(name = 'chuanting') {
+export function indexedDBStore(name = 'chuanting', idb = globalThis.indexedDB) {
   const opening = new Promise((resolve, reject) => {
-    const req = indexedDB.open(name, 1);
+    const req = idb.open(name, DB_VERSION);
+    // 从第 1 版升上来：已有的表和数据不动，只补上没有的表（groups）
     req.onupgradeneeded = () => {
       for (const [s, cfg] of Object.entries(STORES)) if (!req.result.objectStoreNames.contains(s)) req.result.createObjectStore(s, cfg);
     };
-    req.onsuccess = () => resolve(req.result);
+    // 另一个标签页要升级数据库时，这边先关掉连接，免得把它卡住
+    req.onsuccess = () => { req.result.onversionchange = () => req.result.close(); resolve(req.result); };
     req.onerror = () => reject(req.error);
+    req.onblocked = () => reject(new Error('川听在另一个标签页里开着旧版本，请先关掉它再刷新'));
   });
   const run = async (s, mode, fn) => {
     const db = await opening;

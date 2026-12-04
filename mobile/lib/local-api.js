@@ -22,6 +22,16 @@ function meaningOf(tr) {
   return first.split(/[,，;；]/).map((s) => s.trim()).filter(Boolean).slice(0, 2).join('，');
 }
 
+// 纯单词模式的释义：去掉“本文：…”那段语境释义，只留词典的第一个义项；没有词典释义时才用语境释义
+function wordMeaning(tr) {
+  if (tr.startsWith('本文：')) {
+    const body = tr.slice(3), i = body.indexOf('；');
+    const ctx = i < 0 ? body : body.slice(0, i), rest = i < 0 ? '' : body.slice(i + 1);
+    return rest.trim() ? meaningOf(rest) : ctx.trim();
+  }
+  return meaningOf(tr);
+}
+
 function translationOf(c) {
   const tr = c.translation || '', ctx = c.ctx || '';
   if (ctx && !tr.includes(ctx)) return tr ? `本文：${ctx}；${tr}` : ctx;
@@ -133,6 +143,85 @@ export function createApi(db, { onScanProgress = () => {} } = {}) {
     };
   }
 
+  // ---------- 我的分组（和 chuanting/store.py 同样的规则和返回格式） ----------
+  const MAX_GROUPS = 200, GROUP_NAME_MAX = 30;
+  const ID_CHARS = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  function newGroupId() {
+    const r = new Uint32Array(12);
+    crypto.getRandomValues(r);
+    return 'g_' + [...r].map((x) => ID_CHARS[x % ID_CHARS.length]).join('');
+  }
+  const validGroupId = (id) => typeof id === 'string' && /^g_[A-Za-z0-9]{1,38}$/.test(id);
+  function cleanGroupName(name) {
+    const n = String(name ?? '').split(/\s+/).filter(Boolean).join(' ');
+    if (!n) err('分组名不能为空');
+    return n.slice(0, GROUP_NAME_MAX);
+  }
+  const groupOut = (g) => ({ id: g.id, name: g.name, created: g.created, keys: g.keys.map((m) => m.key) });
+  async function listGroups() {
+    // 存的时候 keys 是 [{key, added}]，返回时只给词，按加入顺序排
+    return (await db.all('groups')).sort((a, b) => a.created - b.created || (a.id < b.id ? -1 : 1)).map(groupOut);
+  }
+  async function groupOr404(id) {
+    const g = await db.get('groups', id);
+    if (!g) err('分组不存在', 404);
+    return g;
+  }
+  async function addToGroup(g, keys) {
+    const have = new Set(g.keys.map((m) => m.key));
+    const t = now();
+    let n = 0;
+    for (const key of [...new Set(keys)]) {
+      if (have.has(key) || !(await getItem(key))) continue;
+      g.keys.push({ key, added: t + n * 1e-6 });
+      have.add(key);
+      n++;
+    }
+    return n;
+  }
+  async function createGroup(name, keys = [], id = null, created = null) {
+    name = cleanGroupName(name);
+    const all = await db.all('groups');
+    if (all.length >= MAX_GROUPS) err(`最多 ${MAX_GROUPS} 个分组`);
+    if (!validGroupId(id) || all.some((g) => g.id === id)) id = newGroupId();
+    const g = { id, name, created: created || now(), keys: [] };
+    await addToGroup(g, keys);
+    await db.put('groups', g);
+    return groupOut(g);
+  }
+  async function dropFromGroups(key) {
+    for (const g of await db.all('groups')) {
+      if (g.keys.some((m) => m.key === key)) { g.keys = g.keys.filter((m) => m.key !== key); await db.put('groups', g); }
+    }
+  }
+  async function removeItem(key) {
+    await db.del('items', key);
+    await dropFromGroups(key);
+  }
+  function keysOf(body, field) {
+    const keys = body?.[field] ?? [];
+    if (!Array.isArray(keys) || keys.some((k) => typeof k !== 'string')) err('词条列表格式不正确');
+    return keys;
+  }
+  // 分组合并：先按组号、再按同名找已有的组，成员取并集；不在生词本里或已标为“已会”的词不收。重复导入结果不变。
+  async function importGroups(groups) {
+    if (!Array.isArray(groups)) return 0;
+    const known = await knownSet();
+    let created = 0;
+    for (const src of groups) {
+      if (!src || typeof src !== 'object') continue;
+      let name;
+      try { name = cleanGroupName(src.name); } catch { continue; }
+      const keys = (Array.isArray(src.keys) ? src.keys : []).filter((k) => typeof k === 'string' && !known.has(k));
+      const mine = await db.all('groups');
+      const target = mine.find((g) => g.id === src.id) || mine.find((g) => g.name === name);
+      if (target) { await addToGroup(target, keys); await db.put('groups', target); continue; }
+      try { await createGroup(name, keys, src.id, typeof src.created === 'number' ? src.created : null); created++; }
+      catch { break; } // 分组数到上限了
+    }
+    return created;
+  }
+
   // ---------- 卡片 ----------
   function makeCard(item, ctx) {
     const segs = ai.makeCloze(ctx.sentence, ctx.answer);
@@ -143,6 +232,17 @@ export function createApi(db, { onScanProgress = () => {} } = {}) {
       ctxId: ctx.id, sentence: ctx.sentence, answer: ctx.answer, segments: segs,
       hint: ctx.hint || '', note: ctx.note || '', source: ctx.source || '',
       meaning: item.kind === 'sentence' ? item.translation : meaningOf(item.translation),
+      spoken_key: item.key.split(' ').map((w) => SPOKEN[w] || w).join(' '),
+    };
+  }
+
+  // 纯单词模式（drill=word）：只读单词或词组本身，不用语境句，不调 AI
+  function makeWordCard(item) {
+    return {
+      key: item.key, kind: item.kind, translation: item.translation, phonetic: item.phonetic || '',
+      levelName: lx.LEVEL_NAMES[item.level] || '', isNew: item.state == null,
+      ctxId: null, sentence: '', answer: [item.key], segments: [], hint: '', note: '', source: 'word',
+      meaning: wordMeaning(item.translation), drill: 'word',
       spoken_key: item.key.split(' ').map((w) => SPOKEN[w] || w).join(' '),
     };
   }
@@ -280,13 +380,23 @@ export function createApi(db, { onScanProgress = () => {} } = {}) {
     const items = (await db.all('items')).filter((r) => !r.state).sort((a, b) => a.added - b.added);
     return limit == null ? items : items.slice(0, limit);
   }
-  async function pickItems(mode, limit, cfg) {
-    if (mode === 'review') return dueItems(limit);
-    if (mode === 'learn') return newItems(await dailyNewQuota(cfg, limit));
-    if (mode === 'all') { const all = await allItems(); return limit == null ? all : all.slice(0, limit); }
-    const due = await dueItems(limit);
+  async function pickItems(mode, limit, cfg, drill = 'context') {
+    // 纯单词模式先去掉整句，再按词数截取，免得截完再删导致词数不够
+    const take = (rows, n) => {
+      if (drill === 'word') rows = rows.filter((r) => r.kind !== 'sentence');
+      return n == null ? rows : rows.slice(0, n);
+    };
+    if (mode === 'review') return take(await dueItems(null), limit);
+    if (mode === 'learn') return take(await newItems(null), await dailyNewQuota(cfg, limit));
+    if (mode === 'all') return take(await allItems(), limit);
+    const due = take(await dueItems(null), limit);
     const remaining = limit == null ? null : Math.max(0, limit - due.length);
-    return due.concat(await newItems(await dailyNewQuota(cfg, remaining)));
+    return due.concat(take(await newItems(null), await dailyNewQuota(cfg, remaining)));
+  }
+  function drillOf(body) {
+    const drill = body.drill || 'context';
+    if (!['context', 'word'].includes(drill)) err('未知的练法');
+    return drill;
   }
   function sessionSize(v) {
     if (typeof v !== 'number' || !Number.isInteger(v) || v < 0 || v > 1000) err('每轮词数须为 0（全部）或 1–1000 的整数');
@@ -295,14 +405,15 @@ export function createApi(db, { onScanProgress = () => {} } = {}) {
   async function sessionItems(body, cfg) {
     const mode = body.mode || 'mix';
     if (!['mix', 'review', 'learn', 'all'].includes(mode)) err('未知的练习方式');
+    const drill = drillOf(body);
     let items;
     if (body.keys != null) {
       if (!Array.isArray(body.keys) || body.keys.some((k) => typeof k !== 'string')) err('词条列表格式不正确');
       items = [];
-      for (const k of [...new Set(body.keys)]) { const it = await getItem(k); if (it) items.push(it); }
+      for (const k of [...new Set(body.keys)]) { const it = await getItem(k); if (it && !(drill === 'word' && it.kind === 'sentence')) items.push(it); }
     } else {
       const size = sessionSize(body.limit ?? cfg.study.session_size);
-      items = await pickItems(mode, mode === 'all' || size === 0 ? null : size, cfg);
+      items = await pickItems(mode, mode === 'all' || size === 0 ? null : size, cfg, drill);
     }
     if (body.keys == null || !body.ordered) shuffle(items);
     return items;
@@ -324,7 +435,8 @@ export function createApi(db, { onScanProgress = () => {} } = {}) {
       examples: examples.map(({ sentence, surface, pieces }) => ({ sentence, surface, pieces })),
       contexts: contexts.map(({ sentence, answer, hint, note, source, used }) => ({ sentence, answer, hint, note, source, used })) }));
     return { format: 'chuanting-backup/1', exportedAt: new Date().toISOString(), app: 'mobile', items,
-      known: await db.all('known'), log: (await db.all('log')).map(({ day, key, grade, mistakes, at }) => ({ day, key, grade, mistakes, at })) };
+      known: await db.all('known'), log: (await db.all('log')).map(({ day, key, grade, mistakes, at }) => ({ day, key, grade, mistakes, at })),
+      groups: await listGroups() };
   }
 
   async function importBackup(data) {
@@ -355,15 +467,19 @@ export function createApi(db, { onScanProgress = () => {} } = {}) {
     const seen = new Set((await db.all('log')).map((l) => `${l.day}|${l.key}|${l.at}`));
     let logs = 0;
     for (const l of data.log || []) if (!seen.has(`${l.day}|${l.key}|${l.at}`)) { await db.put('log', { ...l }); logs++; }
-    return { added, updated, logs };
+    return { added, updated, logs, groups: await importGroups(data.groups) };
   }
 
   async function exportWordbook() {
+    const groups = await listGroups();
+    // 川词按分组名关联：同一个词在几个组里，就写几个组名
+    const namesOf = new Map();
+    for (const g of groups) for (const k of g.keys) namesOf.set(k, [...new Set([...(namesOf.get(k) || []), g.name])]);
     const entries = (await allItems()).map((it) => ({ word: it.key,
       note: [...it.examples.slice(0, 2).map((e) => e.sentence), ...it.contexts.slice(0, 2).map((c) => c.sentence)].join('\n\n'),
-      tags: ['川听'], customTrans: it.translation, groups: [] }));
+      tags: ['川听'], customTrans: it.translation, groups: namesOf.get(it.key) || [] }));
     return { format: 'wordbook/1', name: '川听生词', desc: '从文档里扫出的单词和词组', exportedAt: new Date().toISOString(),
-      appVersion: '1.0', languageCode: 'en', entries };
+      appVersion: '1.0', languageCode: 'en', entries, groupNames: [...new Set(groups.map((g) => g.name))] };
   }
 
   // ---------- 路由 ----------
@@ -477,7 +593,7 @@ export function createApi(db, { onScanProgress = () => {} } = {}) {
       if (!it) err('不在生词本里', 404);
       return { ...it, examples: it.examples, contextList: contextsOf(it) };
     }],
-    ['DELETE', /^\/api\/item$/, async (m, q) => { await db.del('items', q.get('key')); return { ok: true }; }],
+    ['DELETE', /^\/api\/item$/, async (m, q) => { await removeItem(q.get('key')); return { ok: true }; }],
     ['POST', /^\/api\/item\/regenerate$/, async (m, q, body) => {
       const it = await getItem(body.key);
       if (!it) err('不在生词本里', 404);
@@ -487,11 +603,32 @@ export function createApi(db, { onScanProgress = () => {} } = {}) {
       return { warnings, contextList: contextsOf(await getItem(body.key)) };
     }],
     ['POST', /^\/api\/known$/, async (m, q, body) => {
-      if (body.on ?? true) { if (!(await db.get('known', body.key))) await db.put('known', { key: body.key, added: now() }); await db.del('items', body.key); }
+      if (body.on ?? true) { if (!(await db.get('known', body.key))) await db.put('known', { key: body.key, added: now() }); await removeItem(body.key); }
       else await db.del('known', body.key);
       return { ok: true };
     }],
     ['GET', /^\/api\/known$/, async () => (await db.all('known')).sort((a, b) => b.added - a.added)],
+    ['GET', /^\/api\/groups$/, () => listGroups()],
+    ['POST', /^\/api\/groups$/, (m, q, body) => createGroup(body?.name, keysOf(body, 'keys'))],
+    ['PATCH', /^\/api\/groups\/([^/]+)$/, async (m, q, body) => {
+      const g = await groupOr404(decodeURIComponent(m[1]));
+      g.name = cleanGroupName(body?.name);
+      await db.put('groups', g);
+      return groupOut(g);
+    }],
+    ['DELETE', /^\/api\/groups\/([^/]+)$/, async (m) => {
+      const g = await groupOr404(decodeURIComponent(m[1]));
+      await db.del('groups', g.id); // 只删组，不删组里的词
+      return { ok: true };
+    }],
+    ['POST', /^\/api\/groups\/([^/]+)\/items$/, async (m, q, body) => {
+      const g = await groupOr404(decodeURIComponent(m[1]));
+      await addToGroup(g, keysOf(body, 'add'));
+      const drop = new Set(keysOf(body, 'remove'));
+      g.keys = g.keys.filter((x) => !drop.has(x.key));
+      await db.put('groups', g);
+      return groupOut(g);
+    }],
     ['POST', /^\/api\/contexts\/generate$/, async (m, q, body) => {
       const items = body?.keys ? (await Promise.all(body.keys.map(getItem))).filter(Boolean) : await allItems();
       return { warnings: await ensureContexts(items, await loadConfig()) };
@@ -499,15 +636,18 @@ export function createApi(db, { onScanProgress = () => {} } = {}) {
     ['POST', /^\/api\/session\/plan$/, async (m, q, body) => {
       const cfg = await loadConfig();
       const keys = (await sessionItems(body || {}, cfg)).map((it) => it.key);
-      return { keys, total: keys.length, readMode: cfg.study.read_mode };
+      return { keys, total: keys.length, readMode: cfg.study.read_mode, drill: drillOf(body || {}) };
     }],
     ['POST', /^\/api\/session$/, async (m, q, body) => {
       body = body || {};
       const cfg = await loadConfig();
       const items = await sessionItems(body, cfg);
-      const warnings = await ensureContexts(items, cfg);
+      const word = drillOf(body) === 'word';
+      // 纯单词：不要语境句，也就不调 AI
+      const warnings = word ? [] : await ensureContexts(items, cfg);
       const cards = [];
       for (const it0 of items) {
+        if (word) { cards.push(makeWordCard(it0)); continue; }
         const it = await getItem(it0.key);
         for (const ctx of contextsOf(it)) { const card = makeCard(it, ctx); if (card) { cards.push(card); break; } }
       }

@@ -2,7 +2,7 @@
 // AI 接口和在线朗读不经过这里。VERSION 由 scripts/build_site.py 在构建时换成文件内容的指纹，网站更新后自动换新缓存。
 const VERSION = '__VERSION__';
 const CACHE = `chuanting-${VERSION}`;
-const CORE = ['./', 'index.html', 'app.css', 'app.js', 'boot.js', 'manifest.webmanifest',
+const CORE = ['./', 'index.html', 'app.css', 'app.js', 'typer.js', 'boot.js', 'manifest.webmanifest',
   'dict/words.json.gz', 'dict/forms.json.gz', 'dict/phrases.json.gz'];
 
 self.addEventListener('install', (e) => {

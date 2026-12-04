@@ -261,7 +261,7 @@ h1 .muted { font-weight: 400; }
 .group-sel select { height: var(--btn-h); padding: 0 var(--s-3); border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--glass, var(--card)); color: var(--ink); }
 .w-group { display: flex; align-items: center; gap: var(--s-3); padding: var(--s-3) var(--s-5); background: color-mix(in oklab, var(--ink) 4%, transparent); }
 .w-group b { font: 500 15px/1.3 var(--font-display); }
-.w-group .text-btn { margin-left: auto; height: 32px; }
+.w-group .text-btn { height: 32px; }
 .w-row .k { max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .w-row .kind-tag { font-size: 12px; color: var(--accent-text); white-space: nowrap; }
 .sent__en .text-btn { height: 36px; white-space: nowrap; }
@@ -561,6 +561,72 @@ body.is-focus .stage--run { box-shadow: inset 0 0 140px color-mix(in oklab, var(
   .list:has(> .w-row:hover) > .w-row:not(:hover), .cards:has(> .card:hover) > .card:not(:hover) { filter: none; }
 }
 
+/* ---------------------------------------------------------------- 生词本分组：折叠、进度、多选 */
+.toolbar--acts { gap: var(--s-2); }
+.toolbar--acts .text-btn.on { color: var(--accent-text); border-color: color-mix(in oklab, var(--accent) 40%, transparent); background: var(--tint); }
+.toolbar__gap { flex: 1; }
+.w-group { gap: var(--s-3); padding: var(--s-3) var(--s-4) var(--s-3) var(--s-3); }
+.w-group__main { flex: 1; min-width: 0; cursor: pointer; }
+.w-group__title { display: flex; align-items: baseline; gap: var(--s-2); }
+.w-group__title b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.w-group__title .muted { font-size: var(--t-label); white-space: nowrap; }
+.w-group__acts { display: flex; align-items: center; gap: var(--s-2); font-size: var(--t-label); }
+.w-group__sel { display: grid; place-items: center; }
+.w-group__sel input { width: 18px; height: 18px; accent-color: var(--accent); }
+.w-fold { display: grid; place-items: center; width: 32px; height: 32px; flex: none; border: 0; border-radius: var(--r-sm); background: none; color: var(--muted);
+  transition: transform var(--m-out) var(--ease), background-color var(--m-out) var(--ease); }
+.w-fold:hover { background: var(--fill-2); color: var(--ink); }
+.w-fold [data-i] { width: 16px; height: 16px; }
+.w-group.is-folded .w-fold, #w-fold-all.is-folded [data-i] { transform: rotate(-90deg); }
+#w-fold-all [data-i] { transition: transform var(--m-out) var(--ease); }
+.w-prog { display: flex; align-items: center; gap: var(--s-3); margin-top: 4px; }
+.w-prog__bar { position: relative; flex: none; width: 96px; height: 4px; border-radius: 2px; background: var(--fill-3); overflow: hidden; }
+.w-prog__bar i { position: absolute; inset: 0 auto 0 0; background: color-mix(in oklab, var(--accent) 45%, transparent); border-radius: 2px; }
+.w-prog__bar i.is-m { background: var(--accent); }
+.w-prog__txt { font-size: var(--t-label); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.w-group-foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); padding: var(--s-2) var(--s-5) var(--s-3); font-size: var(--t-label); }
+.w-group-foot .text-btn { height: 30px; }
+.w-check { flex: none; width: 18px; height: 18px; border-radius: 5px; box-shadow: inset 0 0 0 1.5px var(--line-strong); display: grid; place-items: center; }
+.w-row.is-sel { background: var(--tint); }
+.w-row.is-sel .w-check { background: var(--accent); box-shadow: none; }
+.w-row.is-sel .w-check::after { content: ""; width: 9px; height: 5px; margin-top: -2px; border: solid var(--accent-ink); border-width: 0 0 2px 2px; transform: rotate(-45deg); }
+.w-bar { flex-wrap: wrap; gap: var(--s-3); }
+.w-bar .group-sel select, .group-sel--sm select { height: 36px; font-size: var(--t-small); }
+.w-bar__drill { display: inline-flex; align-items: center; gap: var(--s-2); font-size: var(--t-small); }
+.w-bar #w-bar-done { margin-left: auto; }
+.w-in-groups { font-size: var(--t-small); margin-top: var(--s-2); }
+
+/* ---------------------------------------------------------------- 纯单词拼写（字母格照川打） */
+.drill-pick { display: inline-flex; align-items: center; gap: var(--s-2); }
+.drill-pick .seg { margin-left: 0; }
+.drill-pick .seg [data-i] { width: 15px; height: 15px; }
+.typer-box { position: relative; margin: var(--s-6) auto 0; max-width: 600px; padding: var(--s-4) var(--s-3); border-radius: var(--r-md); cursor: text;
+  transition: background-color var(--m-out) var(--ease), box-shadow var(--m-out) var(--ease); }
+.typer-box:focus-within { background: var(--fill); box-shadow: inset 0 0 0 1px var(--line); }
+.typer { display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-end; gap: .15em .6em; min-height: 1.4em;
+  font: 500 clamp(30px, 4.6vw, 46px)/1.25 var(--font-mono); letter-spacing: .02em; }
+.tw { display: inline-flex; white-space: nowrap; }
+.tgap { display: none; }
+.tc { min-width: .64em; margin: 0 .05em; padding: 0 .02em; text-align: center; border-bottom: 3px solid transparent; transition: color 80ms linear, border-color 120ms var(--ease); }
+.tc--blank { border-bottom-color: var(--line-strong); }
+.tc--cur { border-bottom-color: var(--accent); }
+.tc--done { color: var(--accent-text); }
+.tc--ghost { color: color-mix(in oklab, var(--ink) 34%, transparent); }
+.tc--fixed { min-width: 0; margin: 0; color: var(--muted); }
+.tc--wrong { color: var(--bad); border-radius: 6px; border-bottom-color: var(--bad); background: color-mix(in oklab, var(--bad) 12%, transparent); }
+.tw--ph { align-self: center; padding: .15em .5em; border-radius: var(--r-sm); background: var(--fill-2); color: var(--muted); font-size: .5em; font-weight: 400; }
+.typer.is-done .tc { color: var(--accent-text); border-bottom-color: transparent; }
+.typer.shake { animation: shake 280ms var(--ease); }
+/* 透明输入框盖在字母格上：点哪里都能弹出键盘；16px 字号免得 iOS 聚焦时放大页面 */
+.type-input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0; border: 0; opacity: 0; background: transparent;
+  color: transparent; caret-color: transparent; font-size: 16px; cursor: text; }
+.ime-tip { margin: var(--s-3) auto 0; max-width: 520px; padding: var(--s-2) var(--s-4); border-radius: var(--r-sm);
+  background: color-mix(in oklab, var(--bad) 10%, var(--card)); color: var(--bad); font-size: var(--t-small); }
+.tap-tip { margin-top: var(--s-2); font-size: var(--t-small); color: var(--accent-text); }
+body.is-word .keys:empty { display: none; }
+/* 手机、平板没有实体键盘，不显示快捷键 */
+@media (hover: none) and (pointer: coarse) { #give-up kbd { display: none; } }
+
 /* 手机网页版（html.mobile-web）和 Mac / Windows 版各自专用的元素 */
 html.mobile-web [data-desktop-only] { display: none !important; }
 html:not(.mobile-web) [data-mobile-only] { display: none !important; }
@@ -595,6 +661,18 @@ html:not(.mobile-web) [data-mobile-only] { display: none !important; }
   .row__k { min-width: 96px; }
   .w-row .k { min-width: 0; }
   .w-row .tr { display: none; }
+  .w-group { flex-wrap: wrap; }
+  .w-group__main { flex: 1 1 0; }
+  .w-group__acts { width: 100%; padding-left: 44px; }
+  .w-prog { align-items: flex-start; gap: var(--s-2); }
+  .w-prog__bar { width: 48px; margin-top: 8px; }
+  .w-prog__txt { white-space: normal; }
+  .toolbar__gap { display: none; }
+  .w-bar { bottom: 84px; }
+  /* 练习时把底部标签栏收起来，留出键盘上方的空间；“结束练习”在上面 */
+  body.is-focus .side { display: none; }
+  .typer { font-size: clamp(26px, 8.4vw, 40px); }
+  .drill-pick { width: 100%; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; }

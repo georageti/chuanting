@@ -65,6 +65,25 @@ def make_card(item: dict, ctx: dict) -> dict | None:
     }
 
 
+def word_meaning(tr: str) -> str:
+    """纯单词模式的释义：去掉“本文：…”那段语境释义，只留词典的第一个义项；没有词典释义时才用语境释义"""
+    if tr.startswith("本文："):
+        ctx, _, rest = tr[3:].partition("；")
+        return meaning_of(rest) if rest.strip() else ctx.strip()
+    return meaning_of(tr)
+
+
+def make_word_card(item: dict) -> dict:
+    """纯单词模式（drill=word）：只读单词或词组本身，不用语境句，不调 AI"""
+    return {
+        "key": item["key"], "kind": item["kind"], "translation": item["translation"], "phonetic": item.get("phonetic", ""),
+        "levelName": lx.LEVEL_NAMES.get(item.get("level") or "", ""), "isNew": item.get("state") is None,
+        "ctxId": None, "sentence": "", "answer": [item["key"]], "segments": [], "hint": "", "note": "", "source": "word",
+        "meaning": word_meaning(item["translation"]), "drill": "word",
+        "spoken_key": " ".join(SPOKEN.get(w, w) for w in item["key"].split()),
+    }
+
+
 async def ensure_contexts(items: list[dict], cfg: dict) -> list[str]:
     """没有语境句的词先生成；AI 出错或没给出合格句子时，用原文句子兜底"""
     warnings: list[str] = []
@@ -418,6 +437,60 @@ def api_known_list():
     return store.q("SELECT key, added FROM known ORDER BY added DESC")
 
 
+# ---------- 我的分组 ----------
+
+def _group_or_404(gid: str) -> dict:
+    g = store.get_group(gid)
+    if not g:
+        err("分组不存在", 404)
+    return g
+
+
+def _keys_of(body: dict, field: str) -> list[str]:
+    keys = body.get(field) or []
+    if not isinstance(keys, list) or any(not isinstance(k, str) for k in keys):
+        err("词条列表格式不正确")
+    return keys
+
+
+@app.get("/api/groups")
+def api_groups():
+    return store.list_groups()
+
+
+@app.post("/api/groups")
+def api_group_create(body: dict = Body(...)):
+    try:
+        return store.create_group(body.get("name"), _keys_of(body, "keys"))
+    except ValueError as e:
+        err(str(e))
+
+
+@app.patch("/api/groups/{gid}")
+def api_group_rename(gid: str, body: dict = Body(...)):
+    _group_or_404(gid)
+    try:
+        return store.rename_group(gid, body.get("name"))
+    except ValueError as e:
+        err(str(e))
+
+
+@app.delete("/api/groups/{gid}")
+def api_group_delete(gid: str):
+    _group_or_404(gid)
+    store.delete_group(gid)
+    return {"ok": True}
+
+
+@app.post("/api/groups/{gid}/items")
+def api_group_items(gid: str, body: dict = Body(...)):
+    """{"add": [...], "remove": [...]}：往组里加词或移出（词本身留在生词本里）"""
+    _group_or_404(gid)
+    store.add_to_group(gid, _keys_of(body, "add"))
+    store.remove_from_group(gid, _keys_of(body, "remove"))
+    return store.get_group(gid)
+
+
 @app.post("/api/contexts/generate")
 async def api_generate(body: dict = Body(default={})):
     keys = body.get("keys")
@@ -436,18 +509,25 @@ def daily_new_quota(cfg: dict, limit: int | None) -> int | None:
     return room if limit is None else min(limit, room)
 
 
-def pick_items(mode: str, limit: int | None) -> list[dict]:
+def pick_items(mode: str, limit: int | None, drill: str = "context") -> list[dict]:
     cfg = store.load_config()
+
+    def take(rows: list[dict], n: int | None) -> list[dict]:
+        # 纯单词模式先去掉整句，再按词数截取，免得截完再删导致词数不够
+        if drill == "word":
+            rows = [r for r in rows if r["kind"] != "sentence"]
+        return rows if n is None else rows[:n]
+
     if mode == "review":
-        return store.due_items(limit)
+        return take(store.due_items(None), limit)
     if mode == "learn":
-        return store.new_items(daily_new_quota(cfg, limit))
+        return take(store.new_items(None), daily_new_quota(cfg, limit))
     if mode == "all":  # 生词本全部过一遍（不限当天）
-        return store.list_items()[:limit]
+        return take(store.list_items(), limit)
     # mix：先复习到期的，再学新词
-    due = store.due_items(limit)
+    due = take(store.due_items(None), limit)
     remaining = None if limit is None else max(0, limit - len(due))
-    return due + store.new_items(daily_new_quota(cfg, remaining))
+    return due + take(store.new_items(None), daily_new_quota(cfg, remaining))
 
 
 def session_size(value) -> int:
@@ -457,19 +537,29 @@ def session_size(value) -> int:
     return value
 
 
+def drill_of(body: dict) -> str:
+    drill = body.get("drill") or "context"
+    if drill not in {"context", "word"}:
+        err("未知的练法")
+    return drill
+
+
 def session_items(body: dict, cfg: dict) -> list[dict]:
     mode = body.get("mode", "mix")
     if mode not in {"mix", "review", "learn", "all"}:
         err("未知的练习方式")
+    drill = drill_of(body)
     keys = body.get("keys")
     if keys is not None:
         if not isinstance(keys, list) or any(not isinstance(k, str) for k in keys):
             err("词条列表格式不正确")
         items = [it for k in dict.fromkeys(keys) if (it := store.get_item(k))]
+        if drill == "word":
+            items = [it for it in items if it["kind"] != "sentence"]
     else:
         size = session_size(body.get("limit", cfg["study"]["session_size"]))
         # “全部过一遍”始终覆盖全本，不受旧客户端传来的 limit 或每日新词额度限制。
-        items = pick_items(mode, None if mode == "all" or size == 0 else size)
+        items = pick_items(mode, None if mode == "all" or size == 0 else size, drill)
     if keys is None or not body.get("ordered", False):
         random.shuffle(items)
     return items
@@ -480,21 +570,25 @@ def api_session_plan(body: dict = Body(default={})):
     """固定本轮范围和随机顺序；语境句由客户端分批请求，避免一次等全本生成。"""
     cfg = store.load_config()
     keys = [it["key"] for it in session_items(body, cfg)]
-    return {"keys": keys, "total": len(keys), "readMode": cfg["study"]["read_mode"]}
+    return {"keys": keys, "total": len(keys), "readMode": cfg["study"]["read_mode"], "drill": drill_of(body)}
 
 
 @app.post("/api/session")
 async def api_session(body: dict = Body(default={})):
     cfg = store.load_config()
     items = session_items(body, cfg)
-    warnings = await ensure_contexts(items, cfg)
-    cards = []
-    for it in items:
-        for ctx in store.contexts_of(it["key"]):
-            card = make_card(it, ctx)
-            if card:
-                cards.append(card)
-                break
+    if drill_of(body) == "word":
+        # 纯单词：不要语境句，也就不调 AI
+        warnings, cards = [], [make_word_card(it) for it in items]
+    else:
+        warnings = await ensure_contexts(items, cfg)
+        cards = []
+        for it in items:
+            for ctx in store.contexts_of(it["key"]):
+                card = make_card(it, ctx)
+                if card:
+                    cards.append(card)
+                    break
     prepared = {c["key"] for c in cards}
     requested = body.get("keys") if body.get("keys") is not None else [it["key"] for it in items]
     skipped = [key for key in dict.fromkeys(requested) if key not in prepared]
@@ -568,14 +662,22 @@ def api_import_backup(data: dict = Body(...)):
 def api_export_wordbook():
     """导出成川词的 wordbook/1 文件"""
     entries = []
+    groups = store.list_groups()
+    # 川词按分组名关联：同一个词在几个组里，就写几个组名
+    names_of: dict[str, list[str]] = {}
+    for g in groups:
+        for k in g["keys"]:
+            names_of.setdefault(k, []).append(g["name"])
     for it in store.list_items():
         exs = store.examples_of(it["key"])
         ctxs = store.contexts_of(it["key"])
         note = "\n\n".join([e["sentence"] for e in exs[:2]] + [c["sentence"] for c in ctxs[:2]])
-        entries.append({"word": it["key"], "note": note, "tags": ["川听"], "customTrans": it["translation"], "groups": []})
+        entries.append({"word": it["key"], "note": note, "tags": ["川听"], "customTrans": it["translation"],
+                        "groups": list(dict.fromkeys(names_of.get(it["key"], [])))})
     data = {"format": "wordbook/1", "name": "川听生词", "desc": "从文档里扫出的单词和词组",
             "exportedAt": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
-            "appVersion": "1.0", "languageCode": "en", "entries": entries}
+            "appVersion": "1.0", "languageCode": "en", "entries": entries,
+            "groupNames": list(dict.fromkeys(g["name"] for g in groups))}
     name = f"川听生词-{datetime.now():%Y%m%d}.json"
     return Response(json.dumps(data, ensure_ascii=False, indent=2), media_type="application/json",
                     headers={"Content-Disposition": f"attachment; filename*=UTF-8''{__import__('urllib.parse').parse.quote(name)}"})
