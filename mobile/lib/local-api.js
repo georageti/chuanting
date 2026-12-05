@@ -587,6 +587,27 @@ export function createApi(db, { onScanProgress = () => {} } = {}) {
       const keys = new Set(body.keys || []);
       return { added: await addItems(d.cands.filter((c) => keys.has(c.key)), d.id) };
     }],
+    // 直接加一组词（挑战里没拼出来的）：没有文档和例句，用本地词典补全音标、等级和释义；Mac 版 server.py 同名接口一样
+    ['POST', /^\/api\/items\/direct$/, async (m, q, body) => {
+      const cands = [], keys = [];
+      for (const raw of (body.items || []).slice(0, 200)) {
+        const key = String(raw?.key ?? '').replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim();
+        if (!key || key.length > 80 || !/^[\p{L}\p{N}][\p{L}\p{N} '.\-]*$/u.test(key)) continue;
+        const kind = key.includes(' ') ? 'phrase' : 'word';
+        const c = { key, kind, translation: '', phonetic: '', tags: [], level: null, rank: 0, ctx: '', examples: [] };
+        if (kind === 'word') {
+          const info = lx.word(key.toLowerCase());
+          if (info) Object.assign(c, { translation: lx.shortTr(info.translation), phonetic: info.phonetic, tags: info.tags, level: info.level, rank: info.rank });
+        } else {
+          const info = lx.phrase(key.toLowerCase());
+          if (info) c.translation = lx.shortTr(info.translation);
+        }
+        if (!c.translation) c.translation = String(raw?.meaning ?? '').trim().slice(0, 60) || '（挑战）';
+        cands.push(c);
+        keys.push(key);
+      }
+      return { added: cands.length ? await addItems(cands, null) : 0, keys };
+    }],
     ['GET', /^\/api\/items$/, () => listItems()],
     ['GET', /^\/api\/item$/, async (m, q) => {
       const it = await getItem(q.get('key'));

@@ -27,6 +27,8 @@
 <main id="main">
   <!-- 练习 -->
   <section id="practice" class="page active">
+    <p class="move-tip" id="move-tip" hidden>川听搬家了：新地址 <a href="https://ting.chuanstudio.cn/">ting.chuanstudio.cn</a>，国内不开 VPN 也能打开。
+      这里的数据不会自动带过去，请先到「设置」→「导出学习记录」，再在新地址导入。</p>
     <div id="practice-home">
       <header class="page-head">
         <h1>今天的听写 <span class="muted" id="home-sub"></span></h1>
@@ -83,6 +85,11 @@
           <span class="card__line">挖空句、停顿、答案拼读、原句、中文</span>
         </button>
       </div>
+      <form class="join" id="join-form" autocomplete="off" hidden>
+        <label for="join-code"><i data-i="keyboard"></i>朋友发来了挑战？</label>
+        <input id="join-code" maxlength="9" placeholder="输入 6 位挑战码" autocapitalize="characters" autocorrect="off" spellcheck="false" aria-label="挑战码">
+        <button class="text-btn">进入挑战</button>
+      </form>
       <p class="hint-line" id="home-hint">听到“嘀”的地方就是要填的词。<kbd>Enter</kbd> 提交，<kbd>Esc</kbd> 重听。</p>
     </div>
 
@@ -147,6 +154,39 @@
           </div>
         </div>
       </div>
+    </div>
+
+    <!-- 房间码挑战（V2）：大厅 / 成绩 / 排行榜。逻辑在 room.js -->
+    <div id="practice-challenge" hidden>
+      <header class="page-head">
+        <button class="link link--back" id="ch-leave">回到川听</button>
+        <h1 id="ch-title">挑战</h1>
+        <p class="muted" id="ch-sub"></p>
+      </header>
+      <div class="ui-panel ch-panel">
+        <div id="ch-mine" class="ch-mine"></div>
+        <div id="ch-start-box" class="ch-start" hidden>
+          <label class="ch-name">你的名字 <input id="ch-name" maxlength="16" placeholder="让朋友认出你" autocomplete="nickname"></label>
+          <button class="btn btn--primary" id="ch-start">开始挑战<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></button>
+          <p class="muted ch-rules">听读音拼单词，计时从点“开始”算起。不能偷看，不会的可以跳过（算没拼出来）；错 3 次会显示答案，照着打完也算没拼出来。每人只算第一次。</p>
+        </div>
+        <div id="ch-after" class="btn-row" hidden>
+          <button class="btn btn--primary" id="ch-add-wrong" hidden>把没拼出来的加进生词本</button>
+          <button class="btn btn--secondary" id="ch-refresh">刷新排名</button>
+        </div>
+        <p class="ch-wx" id="ch-wx" hidden>在微信里也能玩，但这里的生词本和手机浏览器里的不互通。想把词存下来，点右上角“…”→“在浏览器打开”。</p>
+      </div>
+      <div class="ui-panel ch-share" id="ch-share">
+        <div class="ch-share__k">邀请朋友</div>
+        <div class="ch-share__code"><span class="mono" id="ch-code"></span><span class="muted" id="ch-expire"></span></div>
+        <div class="btn-row">
+          <button class="btn btn--primary" id="ch-copy">复制邀请</button>
+          <button class="btn btn--secondary" id="ch-sys-share" hidden>分享…</button>
+        </div>
+        <p class="muted ch-share__tip">邀请里有链接和挑战码。朋友用手机浏览器打开链接，或者在川听首页输入挑战码。</p>
+      </div>
+      <h2 class="group-title">排行榜 <span class="muted" id="ch-count"></span></h2>
+      <div class="list ch-board" id="ch-board"></div>
     </div>
 
     <div id="practice-done" hidden>
@@ -353,5 +393,6 @@
 <div class="loading" id="loading" hidden><div class="spinner"></div><span id="loading-text">处理中…</span></div>
 <script src="typer.js"></script>
 <script src="app.js"></script>
+<script src="room.js"></script>
 </body>
 </html>

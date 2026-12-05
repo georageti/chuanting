@@ -6,20 +6,20 @@
 
 [![下载 Mac 版](assets/btn-mac.svg)](https://github.com/georageti/chuanting/releases/latest/download/chuanting-mac.zip)
 [![下载 Windows 版](assets/btn-windows.svg)](https://github.com/georageti/chuanting/releases/latest/download/chuanting-windows.zip)
-[![打开手机网页版](assets/btn-web.svg)](https://georageti.github.io/chuanting/)
+[![打开手机网页版](assets/btn-web.svg)](https://ting.chuanstudio.cn/)
 
 下载后解压，打开里面的「先看我.txt」：先装 Python 3.10 以上，再双击「安装川听」（Mac 是 `.command`，Windows 是 `.bat`）。下载包里已经带好词典，不用再另外下载。所有版本见 [Releases](https://github.com/georageti/chuanting/releases)。
 
 ## 手机网页版
 
-用手机浏览器打开 **[georageti.github.io/chuanting](https://georageti.github.io/chuanting/)**，不用装任何东西。iPhone 在 Safari 里点“分享 → 添加到主屏幕”，以后就像 App 一样打开；第一次打开会下载约 3MB 的词典，之后断网也能打开和练习。
+用手机浏览器打开 **[ting.chuanstudio.cn](https://ting.chuanstudio.cn/)**，不用装任何东西，国内不开 VPN 也能打开。iPhone 在 Safari 里点“分享 → 添加到主屏幕”，以后就像 App 一样打开；第一次打开会下载约 3MB 的词典，之后断网也能打开和练习。
 
 - 没有服务器：识别生词词组、生词本、练习、复习都在手机浏览器里跑，数据只存在这台手机上。
 - AI 逐句分析和编语境句：在「设置」里填自己的 DeepSeek（或 Claude）Key，手机直接调用接口。
 - 朗读：默认用百度翻译的在线发音（国内直连，能读整句）；连不上时自动改用手机自带的朗读。
 - 和 Mac 版互通：「设置 → 学习记录」里导出文件，在另一边导入，会合并、不覆盖。
 - 和 Mac 版的区别：不能导出 MP3 听力包。
-- 国内手机不开 VPN 可能打不开 github.io；以后会加一个国内能直连的地址。
+- 网页放在腾讯云 EdgeOne 的海外节点上（不用备案）。旧地址 georageti.github.io/chuanting 还在，打开会提示搬家；两个地址的数据各存各的，想搬过去就在旧地址导出学习记录、到新地址导入。
 
 ## 启动
 
@@ -74,6 +74,20 @@
 6. **生词本 → 导出到川词**：生成 `wordbook/1` 格式的文件，可以导入川词；“我的分组”按组名一起带过去。
 7. **设置 → 导出 / 导入学习记录**：Mac 版和手机网页版用同一种文件（`chuanting-backup/1`），可以互相导入。文件里带着“我的分组”：合并时先按组号、再按同名找已有的组，成员取并集，不在生词本里或已标为“已会”的词不收；同一个文件导入几次结果都一样，旧文件没有分组也照样能导入。
 
+## 房间码挑战
+
+把生词本里的一组词发给同学、学生或朋友，大家各自拼同一组词，比谁拼得多、拼得快。不用注册，不用同时在线。
+
+1. **发起**：生词本里每组右边点“发挑战”，起个昵称，得到一个 6 位挑战码和链接（7 天内有效）。整句不出题，最多 100 个词。
+2. **分享**：点“复制邀请”发到微信群，或者用手机的系统分享。对方用手机浏览器打开链接（`ting.chuanstudio.cn/?room=挑战码`）直接进挑战，不用等词典下载；也可以在首页输入挑战码。
+3. **拼写**：和纯单词模式一样一个字母一个字母地拼，读音和中文释义照常给；不能偷看，拼不出来只能“跳过这个词”。中途退出按当时的进度交卷。
+4. **排行榜**：先比拼完的词数，再比用时；正确率按按键算。用时以服务器为准（点开始时记时间，交卷时算），每人只算第一次；刷新页面接着拼，时间不重置。同名的人自动加 #2。
+5. **没拼出来的词**：交卷后可以一键加进自己的生词本。挑战本身不写复习记录，不影响 FSRS 排程。
+
+隐私：服务器只存题目、昵称和成绩，7 天后自动删除；“你是谁”靠浏览器里一串随机码，换了浏览器就算新的人。微信里也能玩，但微信内置浏览器的生词本和手机浏览器的不互通。
+
+Mac 版也能发挑战和输入挑战码，邀请链接一样指向手机网页版。
+
 ## AI 来源
 
 | 选项 | 说明 |
@@ -96,12 +110,12 @@ chuanting/   后端（FastAPI）
   srs.py       FSRS-5（与川打 srs.js 同一套公式和参数）
   store.py     SQLite 和设置
   server.py    接口
-web/         网页（原生 JS，支持深色模式）；typer.js 是纯单词模式的拼写器和手机输入框
+web/         网页（原生 JS，支持深色模式）；typer.js 是纯单词模式的拼写器和手机输入框；room.js 是房间码挑战
   fonts/       Funnel Display / Funnel Sans / DM Mono（本地，SIL OFL）
   icons/       taste-skill icons.mjs 下载的图标，来源见 icons-credits.json
 scripts/build_dict.py   把 ECDICT 预处理成 data/dict.sqlite
 scripts/build_mobile_dict.py  生成手机版的精简词典 mobile/dict/，并从 Python 导出共享常量 mobile/lib/shared.js
-scripts/build_site.py   拼出手机网页版 dist/site/（GitHub Actions 推送后自动发布到 Pages）
+scripts/build_site.py   拼出手机网页版 dist/site/（GitHub Actions 推送后自动发布到 Pages；正式地址用 room/ 里的 npm run deploy:site 发到 EdgeOne）
 mobile/      手机网页版：boot.js 启动；lib/ 里是 Python 后端的 JS 移植（识别、AI、复习、本地接口）；vendor/ 是打包好的 Claude 官方 SDK
 tests/mobile/  手机版本地接口测试（node --test tests/mobile/，含分组、IndexedDB 升级、网站构建的版本号）、与 Python 版的识别对拍（node tests/mobile/parity.mjs）、
                Mac 和手机学习记录互导对拍（node tests/mobile/backup-parity.mjs）
@@ -113,6 +127,13 @@ tests/run_tests.py      自测（115 项；加 --tts 会联网测语音和 MP3�
 tests/test_sessions.py  练习范围、随机顺序、词数设置、分批完整性、纯单词模式、分组和备份合并回归测试
 tests/session-flow.test.js  浏览器练习状态流回归（加载/保存重试、跨批次和结束统计、纯单词评分、再练一遍）
 tests/typer.test.js     纯单词拼写器（重打、占位符、偷看、照着打）
+tests/challenge-flow.test.js  房间码挑战的前端流程（链接进大厅、拼写、跳过、交卷、重交、发起）
+room/        联机服务（Cloudflare Worker + Durable Object，SQLite 存储），域名 room.chuanstudio.cn
+  src/challenge.js  校验、房间码、计分、排名（纯逻辑）
+  src/room.js       每个挑战一个 Durable Object，7 天后用定时器删掉
+  src/index.js      接口和跨域（只认 ting.chuanstudio.cn、github.io 和本机）
+  test/             纯逻辑单元测试；e2e.mjs 起本机 wrangler dev 走真实 HTTP（过期时间改成 8 秒）
+  step0/            V2 动工前的国内连通性测速页（Cloudflare 和 EdgeOne 对比），留作记录
 ```
 
 数据保存在：Mac `~/Library/Application Support/川听/`，Windows `%APPDATA%\川听\`（数据库、设置、语音缓存、导出的 MP3）。后台运行的日志：Mac 在 `~/Library/Logs/川听.log`，Windows 在数据目录里的 `川听.log`。设置文件里有 API Key。
@@ -142,6 +163,20 @@ powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
 装完桌面和开始菜单里会出现“川听”。
 
 **说明**：Windows 版没有在真机上测试过。代码里已经去掉了只有 macOS 才有的工具（音频解码改用 miniaudio，离线语音改用系统自带的 SAPI），Python 部分和 Mac 共用同一套代码。遇到问题欢迎提 issue。
+
+## 联机服务
+
+在 `room/` 里：
+
+```bash
+cd room && npm install
+npm test                # 单元测试 + 端到端测试
+npm run dev             # 本机跑在 127.0.0.1:8788；网页里执行 localStorage.setItem('chuanting.roombase','http://127.0.0.1:8788') 改连本机
+npm run deploy          # 发布 Worker（需要先 npx wrangler login）
+npm run deploy:site     # 拼网站并发布到 EdgeOne（需要先 npx edgeone login）
+```
+
+接口：`POST /api/challenges` 发起，`GET /api/challenges/:code` 查看排行榜，`POST /api/challenges/:code/start` 开始，`POST /api/challenges/:code/submit` 交卷。请求体不超过 64KB，昵称不超过 16 个字。把 `chuanting.roombase` 设成空字符串可以关掉网页里的挑战入口。
 
 ## 界面设计
 

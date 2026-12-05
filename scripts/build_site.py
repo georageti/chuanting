@@ -1,11 +1,13 @@
 """拼出手机网页版（纯静态网站）：dist/site/，可以直接放到 GitHub Pages 等静态托管上。
 
-界面和 Mac 版共用 web/（index.html、app.css、app.js、typer.js、字体、图标），只是：
+界面和 Mac 版共用 web/（index.html、app.css、app.js、typer.js、room.js、字体、图标），只是：
 - <html> 加上 class="mobile-web"（隐藏 Mac 专用的功能，显示手机专用的）
 - 在 app.js 之前声明“本地模式”，之后加载 mobile/boot.js（浏览器里的本地接口）
 - 加上 PWA 清单、苹果主屏幕图标，以及 no-referrer（在线朗读接口要求不带来源网址）
 - 页面引用的脚本、样式和脚本之间的 import 都带上 ?v=版本号：页面和脚本永远是同一版，
   不会出现“页面是新的、脚本还是离线缓存里的旧版”（那样新按钮点了没反应）
+- 带上 mobile/edgeone.json（EdgeOne 上的缓存头）。正式地址 ting.chuanstudio.cn 在 EdgeOne（cd room && npm run deploy:site），
+  GitHub Pages 上的旧地址照样发布，页面会提示搬家
 
 只用 Python 标准库，GitHub Actions 里也能跑。用法：python3 -I scripts/build_site.py [输出目录]
 """
@@ -36,7 +38,8 @@ window.__ctFail = (why) => {
     + 'background:#fff3f3;color:#8a1c14;font:15px/1.5 system-ui;display:flex;gap:12px;align-items:center;justify-content:space-between">'
     + '<span>' + why + '</span><button onclick="location.reload()" style="border:0;border-radius:8px;padding:8px 14px;background:#1f6b3a;color:#fff;font:inherit;white-space:nowrap;flex:none">重新加载</button></div>');
 };
-setTimeout(() => window.__ctFail('川听加载得有点慢，可能是网络不好。'), 30000);
+// 从挑战链接（?room=）打开时不等词典，词典慢慢下也不提示
+if (!/[?&]room=/.test(location.search)) setTimeout(() => window.__ctFail('川听加载得有点慢，可能是网络不好。'), 30000);
 </script>
 """
 AFTER_APP = """
@@ -56,19 +59,19 @@ def main() -> None:
     if OUT.exists():
         shutil.rmtree(OUT)
     OUT.mkdir(parents=True)
-    for name in ("app.css", "app.js", "typer.js"):
+    for name in ("app.css", "app.js", "typer.js", "room.js"):
         shutil.copy2(web / name, OUT / name)
     for d in ("fonts", "icons"):
         shutil.copytree(web / d, OUT / d)
     for d in ("lib", "vendor", "dict", "appicons"):
         shutil.copytree(mobile / d, OUT / d)
-    for name in ("boot.js", "manifest.webmanifest"):
+    for name in ("boot.js", "manifest.webmanifest", "edgeone.json"):
         shutil.copy2(mobile / name, OUT / name)
 
     html = (web / "index.html").read_text(encoding="utf-8")
     html = html.replace('<html lang="zh-CN"', '<html lang="zh-CN" class="mobile-web"', 1)
     html = html.replace('<link rel="stylesheet" href="fonts/fonts.css">', HEAD_EXTRA + '<link rel="stylesheet" href="fonts/fonts.css">', 1)
-    assert '<script src="app.js"></script>' in html and '<script src="typer.js"></script>' in html
+    assert all(f'<script src="{n}"></script>' in html for n in ("typer.js", "app.js", "room.js"))
     html = html.replace('<script src="app.js"></script>', BEFORE_APP + '<script src="app.js"></script>' + AFTER_APP, 1)
     (OUT / "index.html").write_text(html, encoding="utf-8")
 
@@ -80,12 +83,12 @@ def main() -> None:
     version = h.hexdigest()[:12]
 
     # 给页面引用的文件和脚本之间的 import 盖上版本号
-    for ref in ('href="app.css"', 'src="typer.js"', 'src="app.js"'):
+    for ref in ('href="app.css"', 'src="typer.js"', 'src="app.js"', 'src="room.js"'):
         assert html.count(ref) == 1, ref
         html = html.replace(ref, f'{ref[:-1]}?v={version}"')
     html = html.replace("__V__", version)
     (OUT / "index.html").write_text(html, encoding="utf-8")
-    versioned = ["app.css", "app.js", "typer.js", "boot.js"]
+    versioned = ["app.css", "app.js", "typer.js", "room.js", "boot.js"]
     for f in [OUT / "boot.js", *sorted((OUT / "lib").glob("*.js"))]:
         text, _ = stamp_modules(f.read_text(encoding="utf-8"), version)
         f.write_text(text, encoding="utf-8")

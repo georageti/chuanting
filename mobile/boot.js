@@ -83,8 +83,12 @@ const hooks = {
 };
 
 // ---------- 启动 ----------
+// 朗读、解锁声音这些先装上：从挑战链接（?room=）打开时，挑战用不到本地词典，不等 3MB 词典下完就能开始拼
+window.CHUANTING = { ...hooks, api: async () => { throw new Error('川听还在载入'); } };
+const fromRoomLink = new URLSearchParams(location.search).has('room');
+
 async function boot() {
-  say(true, '正在载入词典（第一次打开要下载约 3MB，之后离线也能用）…');
+  if (!fromRoomLink) say(true, '正在载入词典（第一次打开要下载约 3MB，之后离线也能用）…');
   const [words, forms, phrases] = await Promise.all(['words', 'forms', 'phrases'].map((n) => gunzipJSON(`dict/${n}.json.gz`)));
   lx.init({ words, forms, phrases });
   const local = createApi(indexedDBStore(), {
@@ -92,8 +96,7 @@ async function boot() {
   });
   const refreshTTS = async () => { const c = await local.loadConfig(); tts = { engine: c.tts.mobile_engine || 'baidu-us', rate: c.tts.rate }; };
   await refreshTTS();
-  window.CHUANTING = {
-    ...hooks,
+  Object.assign(window.CHUANTING, {
     async api(path, opts) {
       try {
         const out = await local.api(path, opts);
@@ -103,7 +106,7 @@ async function boot() {
         throw e instanceof Error ? e : new Error(String(e));
       }
     },
-  };
+  });
   // 让浏览器把数据当作“持久”数据，减少被系统清理的可能
   navigator.storage?.persist?.().catch(() => {});
   say(false);

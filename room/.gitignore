@@ -1,0 +1,7 @@
+node_modules/
+.wrangler/
+.dev.vars
+# Tencent Cloud EdgeOne CLI
+.env
+.edgeone/
+.tef_dist/

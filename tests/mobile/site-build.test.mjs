@@ -21,7 +21,7 @@ test('构建出的网站：页面和脚本盖同一个版本号，缓存清单�
     assert.ok(version, 'sw.js 里换上了版本号');
 
     const html = read('index.html');
-    for (const f of ['app.css', 'typer.js', 'app.js', 'boot.js']) {
+    for (const f of ['app.css', 'typer.js', 'app.js', 'room.js', 'boot.js']) {
       assert.ok(html.includes(`="${f}?v=${version}"`), `页面引用 ${f} 带版本号`);
       assert.ok(!html.includes(`="${f}"`), `页面里没有不带版本号的 ${f}`);
     }
@@ -37,6 +37,8 @@ test('构建出的网站：页面和脚本盖同一个版本号，缓存清单�
 
     const core = [...sw.match(/const CORE = \[([\s\S]*?)\];/)[1].matchAll(/'([^']+)'/g)].map((x) => x[1]);
     for (const m of modules) assert.ok(core.includes(`${m}?v=${version}`), `离线缓存清单里有 ${m}`);
+    for (const f of ['app.css', 'app.js', 'typer.js', 'room.js']) assert.ok(core.includes(`${f}?v=${version}`), `离线缓存清单里有 ${f}`);
+    assert.ok(existsSync(path.join(out, 'edgeone.json')), '带上 EdgeOne 的缓存头配置');
     for (const u of core) if (u !== './') assert.ok(existsSync(path.join(out, u.split('?')[0])), `缓存清单里的 ${u} 存在`);
   } finally {
     rmSync(path.dirname(out), { recursive: true, force: true });

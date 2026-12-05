@@ -157,4 +157,21 @@ test('文档：Markdown、GBK 文本、docx', async () => {
   assert.match(text, /came up with a compromise/);
 });
 
+test('挑战里没拼出来的词直接加进生词本（/api/items/direct）', async () => {
+  const { api } = createApi(memoryDB());
+  const r = await api('/api/items/direct', { json: { items: [
+    { key: 'abandon', meaning: '放弃' }, { key: 'look forward to', meaning: '期待' },
+    { key: 'zzqxw', meaning: '挑战里的意思' }, { key: '<b>' }, { key: 'x'.repeat(90) }, 'bad'] } });
+  assert.equal(r.added, 3);
+  assert.deepEqual(r.keys, ['abandon', 'look forward to', 'zzqxw']);
+  const items = await api('/api/items');
+  const by = Object.fromEntries(items.map((i) => [i.key, i]));
+  assert.ok(by.abandon.phonetic && by.abandon.level, '词典里有的补全音标和等级');
+  assert.equal(by['look forward to'].kind, 'phrase');
+  assert.equal(by.zzqxw.translation, '挑战里的意思');
+  assert.equal((await api('/api/items/direct', { json: { items: [{ key: 'abandon' }] } })).added, 0, '已经有的不重复加');
+  const s = await api('/api/session', { json: { keys: ['zzqxw'], ordered: true, drill: 'word' } });
+  assert.equal(s.cards[0].key, 'zzqxw', '加进来的词能用纯单词模式练');
+});
+
 test('自始至终没有真的联网', () => { assert.ok(aiCalls > 0); });

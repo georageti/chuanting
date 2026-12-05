@@ -394,6 +394,38 @@ def api_add_items(body: dict = Body(...)):
     return {"added": store.add_items(picked, d["id"])}
 
 
+DIRECT_KEY = re.compile(r"^[^\W_](?:[^\W_]|[ '.\-])*$")
+
+
+@app.post("/api/items/direct")
+def api_items_direct(body: dict = Body(...)):
+    """直接加一组词（挑战里没拼出来的）：没有文档和例句，用本地词典补全音标、等级和释义。
+    body: {items: [{key, kind?, meaning?}]}；手机版 mobile/lib/local-api.js 同名接口一样"""
+    cands, keys = [], []
+    for raw in (body.get("items") or [])[:200]:
+        raw = raw if isinstance(raw, dict) else {}
+        key = re.sub(r"\s+", " ", str(raw.get("key", "")).replace("\u2019", "'").replace("\u2018", "'")).strip()
+        if not key or len(key) > 80 or not DIRECT_KEY.match(key):
+            continue
+        kind = "phrase" if " " in key else "word"
+        c = {"key": key, "kind": kind, "translation": "", "phonetic": "", "tags": [], "level": None, "rank": 0,
+             "ctx": "", "examples": []}
+        if kind == "word":
+            info = lx.word(key.lower())
+            if info:
+                c.update(translation=lx.short_tr(info["translation"]), phonetic=info["phonetic"], tags=info["tags"],
+                         level=info["level"], rank=info["rank"])
+        else:
+            info = lx.phrase(key.lower())
+            if info:
+                c["translation"] = lx.short_tr(info["translation"])
+        if not c["translation"]:
+            c["translation"] = str(raw.get("meaning") or "").strip()[:60] or "（挑战）"
+        cands.append(c)
+        keys.append(key)
+    return {"added": store.add_items(cands, None) if cands else 0, "keys": keys}
+
+
 @app.get("/api/items")
 def api_items():
     return store.list_items()

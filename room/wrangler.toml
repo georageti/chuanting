@@ -1,0 +1,28 @@
+# 川听联机服务：Cloudflare Worker + SQLite 后端的 Durable Object（免费版只能用这种）
+# 部署：npm run deploy（要先 npx wrangler login）。本机试：npm run dev（http://127.0.0.1:8788）
+name = "chuanting-room"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+# workers.dev 国内打不开，只用自己的域名；预览网址也关掉
+workers_dev = false
+preview_urls = false
+routes = [{ pattern = "room.chuanstudio.cn", custom_domain = true }]
+
+[vars]
+# 允许跨域调用的网页（另外总是放行 http://127.0.0.1:* 和 http://localhost:*，给 Mac 版和本机测试用）
+ORIGINS = "https://ting.chuanstudio.cn,https://georageti.github.io"
+
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "RoomDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RoomDO"]
+
+[dev]
+ip = "127.0.0.1"
+port = 8788
+
+[observability]
+enabled = true

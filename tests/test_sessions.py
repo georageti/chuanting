@@ -239,6 +239,23 @@ class SessionsTest(unittest.TestCase):
         self.assertEqual(review["grade"], srs.HARD)
         self.assertEqual(self.client.post("/api/session/plan", json={"drill": "sentence"}).status_code, 400)
 
+    def test_items_direct_fills_from_dictionary_and_skips_bad_keys(self):
+        """挑战里没拼出来的词直接加进生词本：词典里有的补全音标和等级，没有的用挑战带来的释义"""
+        r = self.post("/api/items/direct", items=[
+            {"key": "abandon", "meaning": "放弃"}, {"key": "look forward to", "meaning": "期待"},
+            {"key": "zzqxw", "meaning": "挑战里的意思"}, {"key": "<b>"}, {"key": "x" * 90}, "bad"])
+        self.assertEqual(r["added"], 3)
+        self.assertEqual(r["keys"], ["abandon", "look forward to", "zzqxw"])
+        abandon = store.get_item("abandon")
+        self.assertTrue(abandon["phonetic"])
+        self.assertTrue(abandon["level"])
+        self.assertEqual(abandon["kind"], "word")
+        self.assertEqual(store.get_item("look forward to")["kind"], "phrase")
+        self.assertEqual(store.get_item("zzqxw")["translation"], "挑战里的意思")
+        self.assertEqual(self.post("/api/items/direct", items=[{"key": "abandon"}])["added"], 0, "已经有的不重复加")
+        res = self.post("/api/session", keys=["zzqxw"], ordered=True, drill="word")
+        self.assertEqual(res["cards"][0]["key"], "zzqxw", "加进来的词能用纯单词模式练")
+
     # ---------- 我的分组 ----------
 
     def test_groups_crud_and_cleanup(self):

@@ -419,6 +419,54 @@ input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent);
 .spinner { width: 32px; height: 32px; border: 3px solid var(--fill-3); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
+/* ---------------------------------------------------------------- 房间码挑战（room.js） */
+.move-tip { margin: 0 0 var(--s-5); padding: var(--s-3) var(--s-4); border-radius: var(--r-sm); background: var(--tint); font-size: var(--t-small); line-height: 1.7; }
+.move-tip a { color: var(--accent-text); font-weight: 500; }
+.join { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-3); margin-top: var(--s-5); padding: var(--s-3) var(--s-4); border: 1px dashed var(--line-strong); border-radius: var(--r-md); font-size: var(--t-small); }
+.join label { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); }
+.join label [data-i] { width: 16px; height: 16px; color: var(--accent-text); }
+.join input, .ch-name input { height: 36px; padding: 0 var(--s-3); border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--card); color: var(--ink); outline: none; }
+.join input { width: 9.5em; font-family: var(--font-mono); letter-spacing: .12em; text-transform: uppercase; }
+.join input::placeholder { letter-spacing: 0; text-transform: none; font-family: var(--font-text); }
+.join input:focus, .ch-name input:focus { border-color: var(--action); }
+.text-btn--accent { color: var(--accent-text); border-color: color-mix(in oklab, var(--accent) 35%, transparent); }
+
+#practice-challenge .page-head .link--back { display: inline-block; margin-bottom: var(--s-3); }
+#practice-challenge .page-head h1 { overflow-wrap: anywhere; }
+.ch-panel { padding: var(--s-6); }
+.ch-mine:empty { display: none; }
+.ch-mine { margin-bottom: var(--s-4); line-height: 1.7; }
+.ch-mine__rank { display: flex; align-items: baseline; gap: var(--s-2); }
+.ch-mine__rank b { font: 600 56px/1 var(--font-display); color: var(--accent-text); }
+.ch-mine__stats { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-5); margin-top: var(--s-3); color: var(--muted); }
+.ch-mine__stats b { color: var(--ink); font-weight: 600; }
+.ch-start { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-3) var(--s-4); }
+.ch-name { display: inline-flex; align-items: center; gap: var(--s-2); font-size: var(--t-small); color: var(--muted); }
+.ch-name input { width: 11em; font-size: var(--t-body); }
+.ch-rules { flex-basis: 100%; margin: 0; font-size: var(--t-small); line-height: 1.7; }
+.ch-panel > .btn-row { margin-top: 0; }
+.ch-wx { margin: var(--s-4) 0 0; font-size: var(--t-small); color: var(--muted); }
+.ch-share { margin-top: var(--s-4); padding: var(--s-5) var(--s-6); }
+.ch-share__k { font-size: var(--t-label); color: var(--muted); }
+.ch-share__code { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-4); margin-top: var(--s-2); }
+.ch-share__code .mono { font-size: 32px; font-weight: 500; letter-spacing: .14em; }
+.ch-share .btn-row { margin-top: var(--s-3); }
+.ch-share__tip { margin: var(--s-3) 0 0; font-size: var(--t-small); }
+.ch-row { gap: var(--s-4); }
+.ch-row.is-me { background: var(--tint); }
+.ch-row__rank { width: 2em; font: 600 var(--t-lead)/1 var(--font-display); color: var(--muted); }
+.ch-row:nth-child(-n+3) .ch-row__rank { color: var(--accent-text); }
+.ch-row__name { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--s-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ch-row__done { min-width: 3.5em; text-align: right; font-weight: 600; }
+.ch-row__time { min-width: 4.5em; text-align: right; }
+.ch-row__acc { min-width: 3em; text-align: right; font-size: var(--t-small); }
+@media (max-width: 520px) {
+  .ch-panel, .ch-share { padding: var(--s-5); }
+  .ch-row { gap: var(--s-3); padding-inline: var(--s-4); }
+  .ch-row__acc { display: none; }
+  .ch-name, .ch-name input { width: 100%; }
+}
+
 /* ---------------------------------------------------------------- 朦胧柔焦
    参考“朦胧柔焦美”：柔焦、运动模糊、低对比、光晕、颗粒噪点、半透明叠影、低饱和粉蓝。
    底层是缓慢漂移的粉蓝光晕，面板是磨砂玻璃，全屏一层很淡的胶片颗粒；
