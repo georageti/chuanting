@@ -241,6 +241,12 @@
       <h2 class="group-title"><span id="bt-board-k">选手</span> <span class="muted" id="bt-count"></span></h2>
       <p class="muted ch-hint" id="bt-hint" hidden>点一行展开，看这个人没拼出来的词。每个人的错词只有你（发起人）看得到。</p>
       <div class="list ch-board" id="bt-board"></div>
+      <details class="bt-log" id="bt-log">
+        <summary>网络记录 <span class="muted" id="bt-log-sum"></span></summary>
+        <p class="muted bt-log__tip">连上、断开、重连、延迟都记在这里（只在这台手机上，不会上传）。网络不好的时候，点“复制记录”发给开发者。</p>
+        <div class="btn-row"><button class="btn btn--secondary" id="bt-log-copy">复制记录</button></div>
+        <pre class="bt-log__text" id="bt-log-text"></pre>
+      </details>
     </div>
 
     <div id="practice-done" hidden>

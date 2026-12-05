@@ -10,6 +10,45 @@
 'use strict';
 
 const BT = {};
+
+// ---------- 网络记录（国内真机实测用）：连上、断开、重连、对时、心跳、成绩确认的耗时 ----------
+// 只记在这一页里（刷新就没了），不上传；对战页最下面“网络记录”能看、能复制，用来按实测结果调心跳参数。
+const BT_LOG = [], BT_LOG_MAX = 400;
+const BT_NET = { drops: 0, lastRtt: null, pingAt: 0, openStart: 0, openedAt: 0, hiddenAt: 0, sent: new Map(), acks: [] };
+const pad2 = (n) => String(n).padStart(2, '0');
+const BT_STATE_NAME = { lobby: '大厅', countdown: '倒计时', playing: '比赛中', finished: '结束' };
+function btLog(text) {
+  const d = new Date();
+  BT_LOG.push(`${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}.${Math.floor(d.getMilliseconds() / 100)} ${text}`);
+  if (BT_LOG.length > BT_LOG_MAX) BT_LOG.splice(0, BT_LOG.length - BT_LOG_MAX);
+  renderNetLog();
+}
+function netSummary() {
+  return `延迟 ${BT_NET.lastRtt == null ? '—' : `${BT_NET.lastRtt} ms`} · 断线 ${BT_NET.drops} 次`;
+}
+function renderNetLog() {
+  const box = typeof document !== 'undefined' && $('#bt-log');
+  if (!box) return;
+  $('#bt-log-sum').textContent = `· ${netSummary()}`;
+  if (box.open) $('#bt-log-text').textContent = BT_LOG.join('\n');
+}
+function netLogText() {
+  const c = typeof navigator !== 'undefined' && navigator.connection;
+  return [`川听对战网络记录 · 房间 ${BT.code || '—'} · 第 ${BT.round || 1} 局 · ${new Date().toLocaleString('zh-CN')}`,
+    `${netSummary()} · 网络 ${c?.effectiveType || c?.type || '看不到'} · 心跳 ${BT_PING / 1000} 秒 · 判定断线 ${BT_DEAD / 1000} 秒`,
+    navigator.userAgent || '', '', ...BT_LOG].join('\n');
+}
+async function copyNetLog() {
+  const text = netLogText();
+  try { await navigator.clipboard.writeText(text); toast('网络记录已复制，发给开发者吧'); } catch { prompt('复制下面这段：', text); }
+}
+/** 一局结束时记一行：成绩发出去到服务器确认，一般要多久 */
+function logAcks() {
+  const a = BT_NET.acks.sort((x, y) => x - y);
+  if (a.length) btLog(`这局成绩确认 ${a.length} 次：中位 ${a[a.length >> 1]} ms，最慢 ${a[a.length - 1]} ms`);
+  BT_NET.acks = [];
+  BT_NET.sent.clear();
+}
 const BT_PING = 25000, BT_DEAD = 60000, BT_GIVE_UP = 5;
 // 关闭代码（和 room/src/room.js 一致）：4000 在别的页面打开了；4003 进不去；4004 房间没了
 const BT_CLOSE = { replaced: 4000, refused: 4003, gone: 4004 };
@@ -73,10 +112,14 @@ function battleConnect() {
   battleDrop();
   BT.fatal = null;
   let ws;
-  try { ws = new WebSocket(battleUrl()); } catch { battleRetry(); return; }
+  BT_NET.openStart = Date.now();
+  btLog(`连接中${BT.tries ? `（第 ${BT.tries + 1} 次）` : ''}`);
+  try { ws = new WebSocket(battleUrl()); } catch { btLog('浏览器建不了连接'); battleRetry(); return; }
   BT.ws = ws;
   ws.onopen = () => {
     if (BT.ws !== ws) return;
+    BT_NET.openedAt = Date.now();
+    btLog(`连上了，用了 ${BT_NET.openedAt - BT_NET.openStart} ms`);
     Object.assign(BT, { opened: true, tries: 0, notice: '', lastMsgAt: Date.now(), rtt: Infinity });
     for (let k = 0; k < 3; k++) setTimeout(() => battleSend({ t: 'sync', c: Date.now() }), k * 300);
     for (const m of BT.outbox) battleSend(m);
@@ -110,18 +153,29 @@ function battleSend(msg) {
 function battlePing() {
   if (!BT.ws) return;
   // 手机切到后台、换网络时连接常常“假活着”：一分钟没有任何回音就当断了，重新连
-  if (Date.now() - BT.lastMsgAt > BT_DEAD) { battleDrop(); battleRetry(); return; }
+  if (Date.now() - BT.lastMsgAt > BT_DEAD) {
+    btLog(`${Math.round((Date.now() - BT.lastMsgAt) / 1000)} 秒没有回音，当作断了（连了 ${Math.round((Date.now() - BT_NET.openedAt) / 1000)} 秒）`);
+    BT_NET.drops++;
+    BT_NET.openedAt = 0;
+    battleDrop();
+    battleRetry();
+    return;
+  }
+  BT_NET.pingAt = Date.now();
   try { BT.ws.send('ping'); } catch { /* 等 onclose */ }
 }
 
 function battleRetry() {
   BT.tries++;
   if (!BT.opened && BT.tries >= BT_GIVE_UP) {
+    btLog(`试了 ${BT.tries} 次都没连上，停下`);
     Object.assign(BT, { fatal: '连不上联机服务器，请检查网络后再试', canRetry: true, notice: '' });
   } else {
     BT.notice = BT.opened ? '连接断了，正在重连…' : '正在连接…';
     clearTimeout(BT.retryTimer);
-    BT.retryTimer = setTimeout(battleConnect, Math.min(8000, 1000 * 2 ** (BT.tries - 1)));
+    const wait = Math.min(8000, 1000 * 2 ** (BT.tries - 1));
+    btLog(`${wait / 1000} 秒后重连`);
+    BT.retryTimer = setTimeout(battleConnect, wait);
   }
   renderBattle();
   renderRace();
@@ -131,6 +185,10 @@ function battleClosed(code) {
   BT.ws = null;
   clearInterval(BT.pingTimer);
   if (BT.closing) return;
+  const was = BT_NET.openedAt;
+  btLog(`断开（代码 ${code}）${was ? `，连了 ${Math.round((Date.now() - was) / 1000)} 秒` : '，没连上'}`);
+  if (was) BT_NET.drops++;
+  BT_NET.openedAt = 0;
   if (code === BT_CLOSE.replaced) Object.assign(BT, { fatal: '你在别的页面打开了这个房间，这里先断开了。', canRetry: true });
   else if (code === BT_CLOSE.refused || code === BT_CLOSE.gone) {
     Object.assign(BT, { fatal: BT.fatal || (code === BT_CLOSE.gone ? '这个房间不存在，或者已经过期了' : '进不了这个房间'), canRetry: false });
@@ -145,12 +203,21 @@ function battleClosed(code) {
 
 function battleMessage(raw) {
   BT.lastMsgAt = Date.now();
-  if (raw === 'pong') return;
+  if (raw === 'pong') {
+    if (BT_NET.pingAt) {
+      BT_NET.lastRtt = Date.now() - BT_NET.pingAt;
+      BT_NET.pingAt = 0;
+      btLog(`心跳 ${BT_NET.lastRtt} ms`);
+    }
+    return;
+  }
   let m;
   try { m = JSON.parse(raw); } catch { return; }
   if (m.t === 'sync') {
     // 服务器收到时大约是往返的一半：时钟差 = 服务器时间 + 往返/2 − 本地现在
     const now = Date.now(), rtt = now - m.c;
+    BT_NET.lastRtt = rtt;
+    btLog(`对时：往返 ${rtt} ms`);
     if (rtt >= 0 && rtt <= BT.rtt) {
       Object.assign(BT, { rtt, skew: m.s + rtt / 2 - now, synced: true });
       if (P.challenge?.battle) P.challenge.skew = BT.skew;
@@ -159,6 +226,7 @@ function battleMessage(raw) {
     BT.words = m.words;
     BT.wordsRound = m.round || null;
   } else if (m.t === 'error') {
+    btLog(`服务器说：${m.error}`);
     if (m.fatal) { Object.assign(BT, { fatal: m.error, canRetry: false }); renderBattle(); } else toast(m.error, 4000);
   } else if (m.t === 'state') {
     battleState(m);
@@ -172,6 +240,18 @@ function battleState(st) {
   BT.round = round;
   if (!BT.synced) BT.skew = st.now - Date.now(); // 还没对上时钟时，先用状态里的服务器时间粗估
   BT.st = st;
+  if (st.state !== prev?.state || round !== (prev?.round || 1)) btLog(`状态：${BT_STATE_NAME[prev?.state] || '—'} → ${BT_STATE_NAME[st.state] || st.state}${round > 1 ? `（第 ${round} 局）` : ''}`);
+  if (st.me) {
+    const now = Date.now();
+    for (const [i, at] of BT_NET.sent) {
+      if (i >= st.me.idx) continue;
+      const ms = now - at;
+      BT_NET.acks.push(ms);
+      BT_NET.sent.delete(i);
+      if (ms > 1500) btLog(`第 ${i + 1} 个词的成绩 ${ms} ms 后才确认`);
+    }
+  }
+  if (st.state === 'finished' && prev?.state !== 'finished') logAcks();
   if (st.me) BT.outbox = BT.outbox.filter((m) => m.i >= st.me.idx); // 服务器已经算上的不用再发
   if (st.state === 'lobby' && prev?.me && !prev.me.host && st.me?.host) toast('原来的房主掉线了，现在你是房主', 5000);
   if (st.state === 'countdown' && BT.words && !BT.prefetched) {
@@ -229,6 +309,8 @@ function beginBattleRun() {
       keyOk: me.keys?.ok || 0, keyTotal: me.keys?.total || 0 },
   });
   BT.running = true;
+  const late = Math.round(serverNow() - st.startAt);
+  btLog(`起跑：比开赛时间${late >= 0 ? '晚' : '早'} ${Math.abs(late)} ms（和服务器的时钟差 ${Math.round(BT.skew)} ms）`);
   if (!$('#practice').classList.contains('active')) showTab('practice');
   for (const id of ['practice-battle', 'practice-home', 'practice-done', 'practice-challenge']) $('#' + id).hidden = true;
   $('#practice-run').hidden = false;
@@ -245,6 +327,7 @@ function battleWord(i, mark) {
   // 带上局数：断线时没送到、下一局才补发的旧成绩，服务器不会算进新的一局
   const msg = { t: 'word', i, round: ch.round, ok: mark.ok, skipped: mark.skipped, mistakes: mark.mistakes, keys: { ok: ch.keyOk, total: ch.keyTotal } };
   BT.outbox = BT.outbox.filter((m) => m.i !== i).concat(msg);
+  if (!BT_NET.sent.has(i)) BT_NET.sent.set(i, Date.now());
   battleSend(msg);
   renderRace();
 }
@@ -434,11 +517,20 @@ if (typeof document !== 'undefined' && $('#practice-battle')) {
   });
   for (const type of ['click', 'keydown']) $('#bt-board').addEventListener(type, (e) => toggleRow(e, BT.open, renderBattle, $('#bt-board')));
   $('#bt-again').addEventListener('click', () => { if (!battleSend({ t: 'again' })) toast('还没连上，稍等一下'); });
+  $('#bt-log').addEventListener('toggle', renderNetLog);
+  $('#bt-log-copy').addEventListener('click', copyNetLog);
   $('#bt-copy').addEventListener('click', () => copyInvite(battleInvite()));
   $('#bt-sys-share').addEventListener('click', () => navigator.share?.({ title: '川听对战', text: battleInvite() }).catch(() => {}));
   $('#bt-leave').addEventListener('click', leaveBattle);
   // 手机锁屏、切到别的应用再回来：连接多半已经断了，马上重连并重新对时，不等下一次心跳
   document.addEventListener('visibilitychange', () => {
+    if (BT.code) {
+      if (document.visibilityState !== 'visible') { BT_NET.hiddenAt = Date.now(); btLog('切到后台（或锁屏）'); } else {
+        const away = BT_NET.hiddenAt ? Math.round((Date.now() - BT_NET.hiddenAt) / 1000) : 0;
+        BT_NET.hiddenAt = 0;
+        btLog(`回到前台，离开了 ${away} 秒；连接${BT.ws && BT.ws.readyState === 1 ? '看起来还在' : '已经断了'}`);
+      }
+    }
     if (document.visibilityState !== 'visible' || !BT.code || !BT.name || BT.fatal) return;
     if (!BT.ws || BT.ws.readyState > 1) { BT.tries = 0; battleConnect(); } else { BT.rtt = Infinity; battleSend({ t: 'sync', c: Date.now() }); }
   });

@@ -73,7 +73,7 @@ function harness({ search = '', info = {}, confirmAnswer = true } = {}) {
     setTimeout: (fn) => { fn(); return 0; }, clearTimeout() {}, setInterval: () => 0, clearInterval() {}, console,
   });
   vm.runInContext(['typer.js', 'app.js', 'room.js', 'battle.js'].map((f) => fs.readFileSync(path.join(__dirname, '../web', f), 'utf8')).join('\n')
-    + '\nglobalThis.testAPI = { P, CH, BT, nextCard, typeChar, giveUp, Audio_, createChallenge };', context);
+    + '\nglobalThis.testAPI = { P, CH, BT, BT_NET, nextCard, typeChar, giveUp, Audio_, createChallenge, netLogText, battlePing };', context);
   const app = context.testAPI;
   app.Audio_.playCloze = app.Audio_.say = app.Audio_.stop = () => {};
   app.Audio_.prefetch = (c) => prefetched.push(c.key);
@@ -430,4 +430,31 @@ test('再来一局：不是房主只看到“等房主”；房主掉线了谁�
   h.ws().recv(state('playing', { round: 2, startAt: Date.now() - 100, players: [player({ name: '老张', host: true }), player({ name: '小王', me: true })], me: mine() }));
   assert.equal(h.P.challenge?.battle, true);
   assert.equal(h.P.cards[0].key, 'make up for');
+});
+
+test('网络记录：连上、对时、心跳、断线重连、状态变化、起跑、成绩确认都记下来，复制时带上房间和网络概况', async () => {
+  const h = harness({ search: '?room=K7M2QX', info: { joined: true } });
+  await h.flush();
+  h.ws().open();
+  h.ws().recv({ t: 'sync', c: Date.now() - 80, s: Date.now() });
+  h.ws().recv(state('lobby'));
+  h.battlePing();
+  h.ws().recv('pong');
+  assert.match(h.element('#bt-log-sum').textContent, /延迟 \d+ ms · 断线 0 次/);
+  h.ws().drop();
+  h.ws().open();
+  h.ws().recv({ t: 'words', words: WORDS, round: 1 });
+  h.ws().recv(state('playing', { startAt: Date.now() - 300 }));
+  h.type('apple');
+  h.ws().recv(state('playing', { startAt: Date.now() - 300, me: mine({ idx: 1, marks: [{ ok: true }] }) }));
+  h.ws().recv(state('finished', { me: mine({ idx: 1, finished: true, rank: 1, marks: [{ ok: true }] }),
+    players: [player({ name: '小王', me: true, rank: 1, idx: 1, done: 1, finished: true })] }));
+  const text = h.netLogText();
+  assert.match(text, /^川听对战网络记录 · 房间 K7M2QX · 第 1 局/);
+  assert.match(text, /延迟 \d+ ms · 断线 1 次 · 网络 看不到 · 心跳 25 秒 · 判定断线 60 秒/);
+  for (const re of [/连接中/, /连上了，用了 \d+ ms/, /对时：往返 \d+ ms/, /心跳 \d+ ms/, /断开（代码 1006），连了 \d+ 秒/, /1 秒后重连/,
+    /状态：— → 大厅/, /状态：大厅 → 比赛中/, /起跑：比开赛时间晚 \d+ ms/, /状态：比赛中 → 结束/, /这局成绩确认 1 次：中位 \d+ ms/]) {
+    assert.match(text, re);
+  }
+  assert.equal(h.BT_NET.drops, 1);
 });
