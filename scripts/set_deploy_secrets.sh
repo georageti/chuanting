@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 把自动发布要用的令牌存进 GitHub 仓库的 Actions secrets（粘贴时不显示，不写进任何文件）。
-# 现在 GitHub Actions 只用到 EDGEONE_API_TOKEN；cloudflare 那段留着，以后要让 Actions 发布 Worker 时再用。
+# 现在 GitHub Actions 只用到 EDGEONE_API_TOKEN；Worker 由 Cloudflare Workers Builds 发布，不用令牌。cloudflare 那段留着，以后要改回 Actions 发布 Worker 时再用。
 # 用法：bash scripts/set_deploy_secrets.sh            两个都存
 #       bash scripts/set_deploy_secrets.sh edgeone    只换 EdgeOne 的
 #       bash scripts/set_deploy_secrets.sh cloudflare 只换 Cloudflare 的

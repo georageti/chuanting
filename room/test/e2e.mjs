@@ -16,13 +16,19 @@ const ORIGIN = 'http://127.0.0.1:8795';
 const persist = mkdtempSync(join(tmpdir(), 'chuanting-room-'));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const dev = spawn('npx', ['wrangler', 'dev', '--port', String(PORT), '--ip', '127.0.0.1', '--persist-to', persist,
+// 直接起 node_modules 里的 wrangler，放进单独的进程组：结束时连同它起的 workerd 一起关掉，测试失败也不会卡住
+const dev = spawn(join(ROOT, 'node_modules', '.bin', 'wrangler'), ['dev', '--port', String(PORT), '--ip', '127.0.0.1', '--persist-to', persist,
   '--var', `CHALLENGE_TTL_MS:${TTL}`, ...Object.entries(BT).flatMap(([k, v]) => ['--var', `${k}:${v}`]),
-  '--show-interactive-dev-session=false'], { cwd: ROOT, env: { ...process.env, CI: '1' } });
+  '--show-interactive-dev-session=false'], { cwd: ROOT, env: { ...process.env, CI: '1' }, detached: true });
 let log = '';
 dev.stdout.on('data', (d) => { log += d; });
 dev.stderr.on('data', (d) => { log += d; });
-const stop = () => { dev.kill('SIGTERM'); rmSync(persist, { recursive: true, force: true }); };
+const stop = () => {
+  try { process.kill(-dev.pid, 'SIGTERM'); } catch { dev.kill('SIGTERM'); }
+  rmSync(persist, { recursive: true, force: true });
+  // 还开着的连接、管道不让进程退出时，3 秒后强制退出
+  setTimeout(() => process.exit(), 3000).unref();
+};
 
 async function waitReady() {
   for (let i = 0; i < 120; i++) {
@@ -49,11 +55,11 @@ const tok = (c) => c.repeat(20);
 function connect(code, token, name, origin = ORIGIN) {
   const url = `${BASE.replace(/^http/, 'ws')}/api/challenges/${code}/ws?token=${token}&name=${encodeURIComponent(name)}`;
   const ws = new WebSocket(url, { headers: { Origin: origin } });
-  const c = { ws, msgs: [], closed: null, opened: false, name };
+  const c = { ws, msgs: [], closed: null, failed: false, opened: false, name };
   ws.onopen = () => { c.opened = true; };
   ws.onmessage = (e) => { c.msgs.push(JSON.parse(e.data)); };
   ws.onclose = (e) => { c.closed = { code: e.code, reason: e.reason }; };
-  ws.onerror = () => {};
+  ws.onerror = () => { c.failed = true; }; // 握手被拒时，有的 Node 版本只报错、不触发 close
   c.send = (o) => ws.send(JSON.stringify(o));
   c.state = () => c.msgs.filter((m) => m.t === 'state').at(-1);
   c.until = async (pred, what, ms = 6000) => {
@@ -193,7 +199,7 @@ try {
 
   await step('对战连接：别的网站连不上；连上后能对时；同名加 #2；房主是发起人', async () => {
     const evil = connect(battle, tok('e'), '坏人', 'https://evil.example');
-    await evil.until((c) => c.closed, '被拒绝');
+    await evil.until((c) => c.closed || c.failed, '被拒绝');
     assert.equal(evil.opened, false);
     const A = connect(battle, tok('a'), '老张');
     await A.until((c) => c.state()?.players.length === 1, 'A 进房间');

@@ -23,17 +23,19 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
           node-version: 22
       - name: 测试网页前端和手机版
-        run: node --test tests/*.test.js tests/mobile/
+        run: node --test "tests/*.test.js" "tests/mobile/*.test.mjs"
 
   edgeone:
     needs: test
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     # 发布排队、不中途取消
     concurrency:
       group: edgeone
@@ -68,6 +70,7 @@ jobs:
       contents: read
       pages: write
       id-token: write
+    timeout-minutes: 10
     concurrency:
       group: pages
       cancel-in-progress: true

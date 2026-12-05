@@ -1,7 +1,8 @@
 name: 测试联机服务
 
 # room/ 的服务端代码有改动推到 main 时，跑联机服务的测试（单元 + 本机 wrangler dev 端到端）。
-# 这里只测试不发布：Worker（room.chuanstudio.cn）用 cd room && npm run deploy 发布。
+# 这里只测试不发布：Worker（room.chuanstudio.cn）由 Cloudflare 的 Workers Builds 连着这个仓库自动发布
+#（控制台 chuanting-room → 设置 → 构建，根目录 /room，构建命令 npm ci && npm test，部署命令 npx wrangler deploy）。
 on:
   push:
     branches: [main]
@@ -20,6 +21,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: room

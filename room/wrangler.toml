@@ -1,5 +1,5 @@
 # 川听联机服务：Cloudflare Worker + SQLite 后端的 Durable Object（免费版只能用这种）
-# 部署：npm run deploy（要先 npx wrangler login）。本机试：npm run dev（http://127.0.0.1:8788）
+# 部署：推到 main 后 Cloudflare Workers Builds 自动测试并发布（见 README“自动发布”）；手动发：npm run deploy（要先 npx wrangler login）。本机试：npm run dev（http://127.0.0.1:8788）
 name = "chuanting-room"
 main = "src/index.js"
 compatibility_date = "2026-12-01"
