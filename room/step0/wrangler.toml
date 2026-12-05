@@ -1,0 +1,24 @@
+# 川听联机第 0 步：测国内连 Cloudflare 顺不顺（测完就删掉这个 Worker）
+name = "chuanting-step0"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+# workers.dev 在国内基本打不开，只用自己的域名
+workers_dev = false
+routes = [{ pattern = "test.chuanstudio.cn", custom_domain = true }]
+
+# 测速页和 3MB 词典（词典由 npm run prepare-assets 从 mobile/dict 复制过来）
+[assets]
+directory = "./public"
+binding = "ASSETS"
+
+[[durable_objects.bindings]]
+name = "PING"
+class_name = "PingRoom"
+
+# 免费版只能用 SQLite 后端的 Durable Object
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["PingRoom"]
+
+[observability]
+enabled = true

@@ -63,7 +63,7 @@ def build(name: str, skip: set[str], readme: str) -> Path:
     out.parent.mkdir(exist_ok=True)
     with zipfile.ZipFile(out, "w") as z:
         for f in tracked_files():
-            if f in skip:
+            if f in skip or f.startswith("room/"):  # 联机服务端（Cloudflare Worker），不进下载包
                 continue
             add(z, ROOT / f, f)
         add(z, ROOT / "data/dict.sqlite", "data/dict.sqlite")

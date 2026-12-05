@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>川听联机测速</title>
+<style>
+  :root { --green: #1f6b3a; --ink: #1d2320; --muted: #66706a; --line: #dfe5e1; --bg: #f6f4ef; --card: #fff;
+    --good: #1f6b3a; --ok: #9a6a00; --bad: #b3261e; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", system-ui, sans-serif; }
+  main { max-width: 560px; margin: 0 auto; padding: 28px 18px 48px; }
+  h1 { font-size: 26px; margin: 0 0 6px; }
+  .lead { color: var(--muted); margin: 0 0 20px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px; margin-bottom: 14px; }
+  .label { font-weight: 600; margin-bottom: 8px; }
+  .seg { display: flex; flex-wrap: wrap; gap: 8px; }
+  .seg button { border: 1px solid var(--line); background: #fff; color: var(--ink); border-radius: 999px; padding: 7px 14px; font: inherit; cursor: pointer; }
+  .seg button.on { background: var(--green); border-color: var(--green); color: #fff; }
+  input[type=text] { width: 100%; border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px; font: inherit; }
+  .go { width: 100%; border: 0; border-radius: 12px; padding: 14px; background: var(--green); color: #fff; font: inherit; font-size: 17px; font-weight: 600; cursor: pointer; }
+  .go:disabled { opacity: .45; cursor: default; }
+  .steps { list-style: none; margin: 0; padding: 0; }
+  .steps li { display: flex; justify-content: space-between; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--line); }
+  .steps li:last-child { border-bottom: 0; }
+  .steps .st { color: var(--muted); text-align: right; white-space: nowrap; }
+  .steps li.now .st { color: var(--green); font-weight: 600; }
+  .bar { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; margin-top: 10px; }
+  .bar i { display: block; height: 100%; width: 0; background: var(--green); transition: width .4s; }
+  table { width: 100%; border-collapse: collapse; }
+  td { padding: 8px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+  tr:last-child td { border-bottom: 0; }
+  td.v { text-align: right; }
+  .tag { display: inline-block; font-size: 13px; padding: 1px 8px; border-radius: 999px; margin-left: 6px; color: #fff; }
+  .tag.good { background: var(--good); } .tag.ok { background: var(--ok); } .tag.bad { background: var(--bad); }
+  .small { font-size: 13px; color: var(--muted); }
+  .row { display: flex; gap: 10px; margin-top: 12px; }
+  .row button { flex: 1; border: 1px solid var(--line); background: #fff; border-radius: 10px; padding: 10px; font: inherit; cursor: pointer; }
+  .warn { color: var(--bad); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>川听联机测速</h1>
+  <p class="lead">帮忙测一下你的网络连这台服务器顺不顺，大约 <b>3 分钟</b>。测的时候请让这个页面一直在前台：别锁屏，也别切到别的 App。</p>
+
+  <section id="setup">
+    <div class="card">
+      <div class="label">你用的是哪家的网络？</div>
+      <div class="seg" id="carrier">
+        <button data-v="移动">移动</button><button data-v="联通">联通</button><button data-v="电信">电信</button>
+        <button data-v="广电">广电</button><button data-v="不知道">不知道</button>
+      </div>
+      <div class="label" style="margin-top:14px">现在连的是？</div>
+      <div class="seg" id="net">
+        <button data-v="4G">手机 4G</button><button data-v="5G">手机 5G</button><button data-v="WiFi">Wi-Fi / 宽带</button>
+      </div>
+      <div class="label" style="margin-top:14px">怎么称呼你？<span class="small">（可以不填）</span></div>
+      <input type="text" id="name" maxlength="16" placeholder="比如：小王">
+    </div>
+    <button class="go" id="start" disabled>先选上面两项</button>
+    <p class="small">会上传：你选的网络、测速数字、浏览器型号，以及服务器看到的运营商、省份和入口机房。不会记录 IP 地址。</p>
+  </section>
+
+  <section id="run" hidden>
+    <div class="card">
+      <ul class="steps">
+        <li id="s-page"><span>1. 打开网页的速度</span><span class="st">等待</span></li>
+        <li id="s-http"><span>2. 来回 10 次的响应时间</span><span class="st">等待</span></li>
+        <li id="s-dict"><span>3. 下载 3MB 词典</span><span class="st">等待</span></li>
+        <li id="s-ws"><span>4. 联机连接保持 3 分钟</span><span class="st">等待</span></li>
+      </ul>
+      <div class="bar"><i id="bar"></i></div>
+      <p class="small" id="hint" style="margin:10px 0 0">测的时候别锁屏、别切走。</p>
+    </div>
+  </section>
+
+  <section id="done" hidden>
+    <div class="card">
+      <div class="label" id="verdict">测完了，谢谢！</div>
+      <table id="table"></table>
+      <p class="small" id="upload">正在上传结果…</p>
+      <div class="row"><button id="copy">复制结果</button><button id="again">再测一次</button></div>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const r0 = (x) => (x == null || !isFinite(x) ? null : Math.round(x));
+const median = (a) => { if (!a.length) return null; const s = [...a].sort((x, y) => x - y); return s[Math.floor(s.length / 2)]; };
+const pct = (a, p) => { if (!a.length) return null; const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(s.length * p))]; };
+const WS_MS = 180000;
+const pick = { carrier: '', net: '' };
+let hidden = 0;
+document.addEventListener('visibilitychange', () => { if (document.hidden) hidden++; });
+
+for (const id of ['carrier', 'net']) {
+  $('#' + id).addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    pick[id] = b.dataset.v;
+    for (const x of $('#' + id).children) x.classList.toggle('on', x === b);
+    const ready = pick.carrier && pick.net;
+    $('#start').disabled = !ready;
+    $('#start').textContent = ready ? '开始测速（约 3 分钟）' : '先选上面两项';
+  });
+}
+
+function step(id, text, now = false) {
+  const li = $('#s-' + id);
+  li.querySelector('.st').textContent = text;
+  li.classList.toggle('now', now);
+}
+
+// 1. 打开这个页面花了多久（浏览器自己记的）
+function pageLoad() {
+  const n = performance.getEntriesByType('navigation')[0];
+  if (!n) return {};
+  return {
+    dns: r0(n.domainLookupEnd - n.domainLookupStart),
+    connect: r0(n.connectEnd - n.connectStart),
+    ttfb: r0(n.responseStart - n.startTime),
+    load: r0((n.loadEventEnd || n.domContentLoadedEventEnd) - n.startTime),
+    proto: n.nextHopProtocol || '',
+  };
+}
+
+// 2. 普通请求来回 10 次
+async function httpPing(n = 10) {
+  const t = [];
+  let colo = null, fail = 0;
+  for (let i = 0; i < n; i++) {
+    const s = performance.now();
+    try {
+      const r = await fetch(`/ping?i=${i}&r=${Math.random()}`, { cache: 'no-store' });
+      colo = (await r.json()).colo;
+      t.push(performance.now() - s);
+    } catch { fail++; }
+    step('http', `${i + 1}/${n}`, true);
+    await sleep(200);
+  }
+  return { min: r0(Math.min(...t)), median: r0(median(t)), max: r0(Math.max(...t)), fail, colo };
+}
+
+// 3. 和川听网页版一样，同时下载三个词典文件
+async function dictDownload() {
+  const s = performance.now();
+  const tick = setInterval(() => step('dict', `${((performance.now() - s) / 1000).toFixed(0)} 秒…`, true), 500);
+  try {
+    const sizes = await Promise.all(['words', 'forms', 'phrases'].map(async (f) => {
+      const r = await fetch(`dict/${f}.json.gz?r=${Math.random()}`, { cache: 'no-store' });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      return (await r.arrayBuffer()).byteLength;
+    }));
+    const ms = performance.now() - s, bytes = sizes.reduce((a, b) => a + b, 0);
+    return { ms: r0(ms), mb: +(bytes / 1e6).toFixed(2), mbps: +((bytes * 8 / 1e6) / (ms / 1000)).toFixed(1) };
+  } catch (e) {
+    return { error: String(e.message || e), ms: r0(performance.now() - s) };
+  } finally {
+    clearInterval(tick);
+  }
+}
+
+// 4. 联机连接：连上以后每 5 秒 ping 一次，测 3 分钟；断了就重连并记下来
+async function wsTest(onTick) {
+  const res = { connects: 0, failedConnects: 0, connectMs: [], rtt: [], drops: [], lost: 0, doColo: null };
+  const start = performance.now(), end = start + WS_MS;
+  const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`;
+  let ws = null, pending = null, finished = false;
+  const open = () => new Promise((resolve) => {
+    const s = performance.now();
+    const w = new WebSocket(url);
+    let opened = false;
+    const to = setTimeout(() => { if (!opened) { w.close(); resolve(null); } }, 10000);
+    w.onopen = () => { opened = true; clearTimeout(to); res.connects++; res.connectMs.push(r0(performance.now() - s)); resolve(w); };
+    w.onerror = () => { if (!opened) { clearTimeout(to); resolve(null); } };
+    w.onmessage = (e) => {
+      if (e.data === 'pong') { if (pending != null) { res.rtt.push(performance.now() - pending); pending = null; } return; }
+      try { const j = JSON.parse(e.data); if (j.doColo) res.doColo = j.doColo; } catch { /* 不是 JSON */ }
+    };
+    w.onclose = (e) => {
+      if (opened && !finished) res.drops.push({ at: r0((performance.now() - start) / 1000), code: e.code });
+      if (ws === w) ws = null;
+    };
+  });
+  while (performance.now() < end) {
+    if (!ws) {
+      ws = await open();
+      if (!ws) { res.failedConnects++; await sleep(2000); continue; }
+      if (!res.doColo) ws.send('info');
+    }
+    if (pending != null) res.lost++; // 上一个 ping 5 秒都没回
+    pending = performance.now();
+    try { ws.send('ping'); } catch { /* 刚断，下一轮重连 */ }
+    for (let i = 0; i < 5 && performance.now() < end; i++) {
+      onTick((performance.now() - start) / WS_MS, Math.ceil((end - performance.now()) / 1000), res);
+      await sleep(1000);
+    }
+  }
+  finished = true;
+  if (ws) ws.close(1000, 'done');
+  const rtt = res.rtt;
+  return { connects: res.connects, failedConnects: res.failedConnects, connectMs: median(res.connectMs),
+    rttMedian: r0(median(rtt)), rttP90: r0(pct(rtt, 0.9)), rttMax: r0(Math.max(...rtt)), pings: rtt.length,
+    lost: res.lost, drops: res.drops, doColo: res.doColo };
+}
+
+// 好 / 一般 / 慢
+const grade = (v, good, ok) => (v == null ? 'bad' : v <= good ? 'good' : v <= ok ? 'ok' : 'bad');
+const TAG = { good: '好', ok: '一般', bad: '差' };
+
+function render(r) {
+  const rows = [];
+  const add = (name, value, g) => rows.push(`<tr><td>${name}</td><td class="v">${value}<span class="tag ${g}">${TAG[g]}</span></td></tr>`);
+  add('打开网页（首字节）', r.page.ttfb != null ? `${r.page.ttfb} 毫秒` : '—', grade(r.page.ttfb, 800, 2000));
+  add('来回一次（中位数）', r.http.median != null ? `${r.http.median} 毫秒` : '失败', r.http.fail > 3 ? 'bad' : grade(r.http.median, 250, 600));
+  add('下载 3MB 词典', r.dict.error ? `失败（${r.dict.error}）` : `${(r.dict.ms / 1000).toFixed(1)} 秒`, r.dict.error ? 'bad' : grade(r.dict.ms, 6000, 20000));
+  const w = r.ws;
+  const wsGrade = w.connects === 0 ? 'bad' : (w.drops.length === 0 && w.failedConnects === 0) ? grade(w.rttMedian, 250, 600)
+    : (w.drops.length <= 1 && w.rttMedian != null && w.rttMedian <= 600) ? 'ok' : 'bad';
+  add('联机延迟（中位数）', w.rttMedian != null ? `${w.rttMedian} 毫秒` : '连不上', wsGrade);
+  add('3 分钟里断线', `${w.drops.length} 次`, w.drops.length === 0 && w.failedConnects === 0 ? 'good' : w.drops.length <= 1 ? 'ok' : 'bad');
+  $('#table').innerHTML = rows.join('');
+  const all = [...$('#table').querySelectorAll('.tag')].map((x) => x.className);
+  $('#verdict').textContent = all.some((c) => c.includes('bad')) ? '测完了：有几项比较差，结果已经记下来，谢谢！'
+    : all.some((c) => c.includes('ok')) ? '测完了：整体能用，有几项一般。谢谢！' : '测完了：都很顺畅，谢谢！';
+  if (r.hidden) $('#verdict').insertAdjacentHTML('afterend', `<p class="small warn">测的时候页面被切走过 ${r.hidden} 次，断线可能是这个原因。</p>`);
+}
+
+function text(r) {
+  const w = r.ws;
+  return [`川听联机测速 ${new Date().toLocaleString('zh-CN')}`, `网络：${r.carrier} ${r.net}${r.name ? '（' + r.name + '）' : ''}`,
+    `打开网页：首字节 ${r.page.ttfb} 毫秒，${r.page.proto}`, `来回一次：中位数 ${r.http.median} 毫秒（最快 ${r.http.min}，最慢 ${r.http.max}，失败 ${r.http.fail}），入口 ${r.http.colo}`,
+    r.dict.error ? `词典：失败 ${r.dict.error}` : `词典：${r.dict.mb}MB 用了 ${(r.dict.ms / 1000).toFixed(1)} 秒（${r.dict.mbps} Mbps）`,
+    `联机：延迟中位数 ${w.rttMedian} 毫秒，90% 在 ${w.rttP90} 毫秒以内，断线 ${w.drops.length} 次，连接失败 ${w.failedConnects} 次，房间机房 ${w.doColo}`,
+    `页面被切走 ${r.hidden} 次`].join('\n');
+}
+
+let last = null;
+async function run() {
+  $('#setup').hidden = true; $('#done').hidden = true; $('#run').hidden = false;
+  for (const s of ['page', 'http', 'dict', 'ws']) step(s, '等待');
+  $('#bar').style.width = '0';
+  hidden = 0;
+  const r = { v: 1, carrier: pick.carrier, net: pick.net, name: $('#name').value.trim().slice(0, 16), ua: navigator.userAgent,
+    effectiveType: navigator.connection?.effectiveType || null };
+  r.page = pageLoad();
+  step('page', r.page.ttfb != null ? `${r.page.ttfb} 毫秒` : '—');
+  step('http', '测试中', true);
+  r.http = await httpPing();
+  step('http', r.http.median != null ? `${r.http.median} 毫秒` : '失败');
+  step('dict', '下载中', true);
+  r.dict = await dictDownload();
+  step('dict', r.dict.error ? '失败' : `${(r.dict.ms / 1000).toFixed(1)} 秒`);
+  step('ws', '连接中', true);
+  r.ws = await wsTest((p, left, s) => {
+    $('#bar').style.width = `${Math.min(100, p * 100).toFixed(1)}%`;
+    const lastRtt = s.rtt.length ? Math.round(s.rtt[s.rtt.length - 1]) : null;
+    step('ws', `还剩 ${left} 秒${lastRtt != null ? ` · ${lastRtt} 毫秒` : ''}`, true);
+    $('#hint').textContent = s.drops.length ? `已断线 ${s.drops.length} 次（会自动重连）。别锁屏、别切走。` : '测的时候别锁屏、别切走。';
+  });
+  step('ws', `断线 ${r.ws.drops.length} 次`);
+  $('#bar').style.width = '100%';
+  r.hidden = hidden;
+  last = r;
+  $('#run').hidden = true; $('#done').hidden = false;
+  render(r);
+  $('#upload').textContent = '正在上传结果…';
+  try {
+    const res = await fetch('/api/result', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(r) });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    $('#upload').textContent = '结果已经上传，不用截图。';
+  } catch (e) {
+    $('#upload').innerHTML = `<span class="warn">上传失败（${e.message}）。</span>请点“复制结果”，发给让你帮忙测的人。`;
+  }
+}
+
+$('#start').addEventListener('click', run);
+$('#again').addEventListener('click', run);
+$('#copy').addEventListener('click', async () => {
+  if (!last) return;
+  try { await navigator.clipboard.writeText(text(last)); $('#copy').textContent = '已复制'; }
+  catch { prompt('长按全选复制：', text(last)); }
+  setTimeout(() => { $('#copy').textContent = '复制结果'; }, 2000);
+});
+</script>
+</body>
+</html>

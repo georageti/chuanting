@@ -1,0 +1,5 @@
+node_modules/
+.wrangler/
+public/dict/
+.results-token
+.dev.vars
