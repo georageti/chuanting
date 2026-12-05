@@ -199,7 +199,7 @@ npm run deploy:site     # 手动拼网站并发布到 EdgeOne（需要先 npx ed
 推到 main 以后自动测试、发布，平时不用再手动跑上面两个 deploy：
 
 - 网站：`web/`、`mobile/`、`scripts/build_site.py` 有改动 → GitHub Actions 的 `.github/workflows/pages.yml`：前端测试通过后，同时发布到 EdgeOne（ting.chuanstudio.cn）和 GitHub Pages。Actions 页面能手动点 “Run workflow” 重发。
-- 联机服务：`room/src/`、`room/wrangler.toml`、`room/package*.json` 有改动 → Cloudflare 的 Workers Builds 直接从这个仓库拉代码，在 `room/` 里跑 `npm ci && npm test`，过了再 `npx wrangler deploy` 发布到 room.chuanstudio.cn。设置在 Cloudflare 控制台 Workers 和 Pages → chuanting-room → 设置 → 构建（Node 版本用构建变量 `NODE_VERSION=22`，只发 main，预览分支不构建）；构建记录也在那里看。仓库里不用放 Cloudflare 的令牌，GitHub 上装的是 “Cloudflare Workers and Pages” 应用，只授权了 chuanting 一个仓库。
+- 联机服务：`room/src/`、`room/test/`、`room/wrangler.toml`、`room/package*.json` 有改动 → Cloudflare 的 Workers Builds 直接从这个仓库拉代码，在 `room/` 里跑 `npm ci && npm test`，过了再 `npx wrangler deploy` 发布到 room.chuanstudio.cn。设置在 Cloudflare 控制台 Workers 和 Pages → chuanting-room → 设置 → 构建（Node 版本用构建变量 `NODE_VERSION=22`，只发 main，预览分支不构建）；构建记录也在那里看。仓库里不用放 Cloudflare 的令牌，GitHub 上装的是 “Cloudflare Workers and Pages” 应用，只授权了 chuanting 一个仓库。
 - 同时 GitHub Actions 的 `.github/workflows/room.yml` 也会跑一遍联机服务的单元测试和端到端测试（只测不发）。
 - 测试没过就不发布。
 

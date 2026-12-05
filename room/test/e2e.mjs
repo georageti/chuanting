@@ -333,6 +333,8 @@ try {
     A.send(W(0, true, { round: 2 }));
     await E.until((c) => c.state()?.players.find((p) => p.name === '老张')?.idx === 1, '第 2 局照常计分');
     // 限速：一个连接 1 秒内最多处理 20 条，刷屏的多出来的直接丢掉
+    // 先等过 1 秒，让刷屏的 40 条都落在同一个新的计数窗口里（机器慢时，前面几条消息开的窗口会被这批跨过去）
+    await sleep(1100);
     const syncs = () => A.msgs.filter((m) => m.t === 'sync').length;
     const before = syncs();
     for (let k = 0; k < 40; k++) A.send({ t: 'sync', c: k });
