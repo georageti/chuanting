@@ -28,7 +28,7 @@ function harness(count = 143, skipped = [], { syncTimers = false } = {}) {
   const fetch = async (url, opts = {}) => {
     const body = opts.body ? JSON.parse(opts.body) : {};
     if (url === '/api/settings') return json(cfg);
-    if (url === '/api/stats') return json({ due: count, new: 0, items: count, learnedToday: 0,
+    if (url.startsWith('/api/stats')) return json({ due: count, new: 0, items: count, learnedToday: 0,
       dailyNew: 20, mastered: 0, today: 0, history: Array.from({ length: 14 }, () => ({ day: '2026-11-09', n: 0 })) });
     if (url === '/api/session/plan') {
       bodies.push(['plan', body]);

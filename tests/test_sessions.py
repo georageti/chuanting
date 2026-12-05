@@ -221,13 +221,23 @@ class SessionsTest(unittest.TestCase):
         plan = self.post("/api/session/plan", keys=sentences[:2] + ["levy"], drill="word")
         self.assertEqual(plan["keys"], ["levy"])
 
+    def test_stats_follow_drill(self):
+        """首页统计跟练法走：纯单词模式不算整句，和点进去练的个数对得上"""
+        self.seed_mixed()
+        ctx = self.client.get("/api/stats").json()
+        word = self.client.get("/api/stats", params={"drill": "word"}).json()
+        self.assertEqual((ctx["drill"], ctx["items"], ctx["new"], ctx["wordbook"]), ("context", 10, 10, 10))
+        self.assertEqual((word["drill"], word["items"], word["new"], word["wordbook"]), ("word", 4, 4, 10))
+        self.assertEqual(word["items"], self.post("/api/session/plan", mode="all", drill="word")["total"])
+        self.assertEqual(self.client.get("/api/stats", params={"drill": "sentence"}).status_code, 400)
+
     def test_word_drill_cards_skip_ai_and_review_without_context(self):
         self.seed_mixed()
         with patch.object(server, "ensure_contexts", side_effect=AssertionError("纯单词模式不该生成语境句")):
             res = self.post("/api/session", keys=["abandon", "levy", "look forward to sth"], ordered=True, drill="word")
         cards = {c["key"]: c for c in res["cards"]}
         self.assertEqual(res["skipped"], [])
-        self.assertEqual(cards["abandon"]["meaning"], "抛弃，放弃")  # 去掉“本文：”，只留词典第一个义项
+        self.assertEqual(cards["abandon"]["meaning"], "放弃")  # 有本文意思的用本文意思，只去掉“本文：”
         self.assertEqual(cards["levy"]["meaning"], "征收")          # 没有词典释义时用语境释义
         self.assertEqual(cards["look forward to sth"]["spoken_key"], "look forward to something")
         for c in cards.values():

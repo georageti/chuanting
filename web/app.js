@@ -214,13 +214,18 @@ function drawChart(history) {
 }
 
 async function loadHome() {
-  const [s, cfg] = await Promise.all([api('/api/stats'), api('/api/settings')]);
+  const [s, cfg] = await Promise.all([api(`/api/stats?drill=${DRILL}`), api('/api/settings')]);
   $('#session-size').value = String(cfg.study.session_size ?? 100);
   const room = s.dailyNew === 0 ? s.new : Math.max(0, (s.dailyNew ?? 20) - s.learnedToday);
   const newToday = Math.min(s.new, room);
   roll($('#today-num'), s.due + newToday);
-  $('#today-split').textContent = s.items ? `复习 ${s.due} 个 · 新词 ${newToday} 个 · 今天已练 ${s.today} 次` : '生词本还是空的，先去“文档”扫描一篇文章。';
-  $('#home-sub').textContent = s.items ? `生词本 ${s.items} 个，已掌握 ${s.mastered} 个。` : '';
+  // 纯单词模式不练整句，这几个数也不算整句（旧版服务没有 wordbook，按 items 算）
+  const book = s.wordbook ?? s.items, sentences = book - s.items;
+  $('#today-split').textContent = s.items ? `复习 ${s.due} 个 · 新词 ${newToday} 个 · 今天已练 ${s.today} 次`
+    : book ? '生词本里都是整句，纯单词模式没有可练的，切到“语境句”试试。' : '生词本还是空的，先去“文档”扫描一篇文章。';
+  $('#home-sub').textContent = !book ? ''
+    : sentences > 0 && s.drill === 'word' ? `生词本 ${book} 个，纯单词练其中 ${s.items} 个（整句不算），已掌握 ${s.mastered} 个。`
+    : `生词本 ${book} 个，已掌握 ${s.mastered} 个。`;
   roll($('#n-due'), s.due);
   roll($('#n-new'), s.new);
   roll($('#n-all'), s.items);
@@ -241,7 +246,11 @@ function setDrill(d) {
       : '只读单词本身，一个字母一个字母地拼；打错一个字母，这个词重打。<kbd>Tab</kbd> 偷看，<kbd>Esc</kbd> 重听。')
     : '听到“嘀”的地方就是要填的词。<kbd>Enter</kbd> 提交，<kbd>Esc</kbd> 重听。';
 }
-$$('#drill-seg button').forEach((b) => b.addEventListener('click', () => setDrill(b.dataset.drill)));
+$$('#drill-seg button').forEach((b) => b.addEventListener('click', () => {
+  const was = DRILL;
+  setDrill(b.dataset.drill);
+  if (DRILL !== was) loadHome().catch((e) => toast(e.message));  // 两种练法能练的词不一样，数字跟着变
+}));
 setDrill(DRILL);
 
 $$('#practice-home [data-mode]').forEach((b) => b.addEventListener('click', () => startSession(b.dataset.mode)));

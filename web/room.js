@@ -56,13 +56,14 @@ async function roomApi(path, body, { retry = true } = {}) {
   return data;
 }
 
-// 生词本里的释义 → 出题用的短释义（和手机版 local-api.js 的 wordMeaning 一样：去掉“本文：”语境释义，只留第一个义项）
+// 生词本里的释义 → 出题用的短释义（和纯单词模式一样：有“本文：…”的用文章里的意思，否则取词典的第一个义项）
 function shortMeaning(tr = '') {
   let t = String(tr);
   if (t.startsWith('本文：')) {
     const body = t.slice(3), i = body.indexOf('；');
-    const rest = i < 0 ? '' : body.slice(i + 1);
-    t = rest.trim() ? rest : (i < 0 ? body : body.slice(0, i));
+    const ctx = (i < 0 ? body : body.slice(0, i)).trim();
+    if (ctx) return ctx.slice(0, 40);
+    t = i < 0 ? '' : body.slice(i + 1);
   }
   const first = t.split('；')[0].replace(/^\s*([a-z]+\.\s*)+/, '').replace(/\[[^\]]*\]/g, '');
   return first.split(/[,，;；]/).map((x) => x.trim()).filter(Boolean).slice(0, 2).join('，').slice(0, 60);

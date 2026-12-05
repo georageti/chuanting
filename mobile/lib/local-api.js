@@ -22,12 +22,12 @@ function meaningOf(tr) {
   return first.split(/[,，;；]/).map((s) => s.trim()).filter(Boolean).slice(0, 2).join('，');
 }
 
-// 纯单词模式的释义：去掉“本文：…”那段语境释义，只留词典的第一个义项；没有词典释义时才用语境释义
+// 纯单词模式的释义：有“本文：…”的用文章里的意思，只去掉“本文：”三个字；没有本文意思时取词典的第一个义项（和 server.py 的 word_meaning 一样）
 function wordMeaning(tr) {
   if (tr.startsWith('本文：')) {
     const body = tr.slice(3), i = body.indexOf('；');
-    const ctx = i < 0 ? body : body.slice(0, i), rest = i < 0 ? '' : body.slice(i + 1);
-    return rest.trim() ? meaningOf(rest) : ctx.trim();
+    const ctx = (i < 0 ? body : body.slice(0, i)).trim(), rest = i < 0 ? '' : body.slice(i + 1);
+    return ctx ? ctx.slice(0, 40) : meaningOf(rest);
   }
   return meaningOf(tr);
 }
@@ -122,8 +122,10 @@ export function createApi(db, { onScanProgress = () => {} } = {}) {
     return (await db.all('items')).filter((i) => i.state && i.state.learned === day).length;
   }
 
-  async function stats() {
-    const items = await db.all('items');
+  // 首页统计。纯单词模式不练整句，复习、新词、全部这几个数也不算整句（和 store.py 的 stats 一样）
+  async function stats(drill = 'context') {
+    const all = await db.all('items');
+    const items = drill === 'word' ? all.filter((i) => i.kind !== 'sentence') : all;
     const day = srs.today();
     const learned = items.filter((i) => i.state);
     const log = await db.all('log');
@@ -132,6 +134,7 @@ export function createApi(db, { onScanProgress = () => {} } = {}) {
     for (const l of log) if (l.day >= from) counts[l.day] = (counts[l.day] || 0) + 1;
     const cfg = await loadConfig();
     return {
+      drill, wordbook: all.length,
       items: items.length, new: items.length - learned.length,
       due: learned.filter((i) => i.state.due <= day).length,
       mastered: learned.filter((i) => i.state.s >= srs.MASTERED_DAYS).length,
@@ -484,7 +487,7 @@ export function createApi(db, { onScanProgress = () => {} } = {}) {
 
   // ---------- 路由 ----------
   const routes = [
-    ['GET', /^\/api\/stats$/, () => stats()],
+    ['GET', /^\/api\/stats$/, (m, qs) => stats(drillOf({ drill: qs.get('drill') }))],
     ['GET', /^\/api\/settings$/, () => publicConfig()],
     ['POST', /^\/api\/settings$/, async (m, q, body) => {
       const patch = clone(body || {});

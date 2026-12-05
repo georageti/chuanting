@@ -37,7 +37,7 @@ test('纯单词模式：先去掉整句再截取，不调 AI，卡片没有语�
   const res = await a.api('/api/session', { json: { keys: ['abandon', 'levy', 'look forward to sth'], ordered: true, drill: 'word' } });
   const cards = Object.fromEntries(res.cards.map((c) => [c.key, c]));
   assert.deepEqual(res.skipped, []);
-  assert.equal(cards.abandon.meaning, '抛弃，放弃');
+  assert.equal(cards.abandon.meaning, '放弃', '有本文意思的用本文意思');
   assert.equal(cards.levy.meaning, '征收');
   assert.equal(cards['look forward to sth'].spoken_key, 'look forward to something');
   for (const c of res.cards) { assert.equal(c.ctxId, null); assert.equal(c.drill, 'word'); assert.deepEqual(c.answer, [c.key]); }
@@ -45,6 +45,16 @@ test('纯单词模式：先去掉整句再截取，不调 AI，卡片没有语�
   const r = await a.api('/api/review', { json: { key: 'abandon', ctxId: null, mistakes: 0, peeked: false, hinted: true } });
   assert.equal(r.grade, srs.HARD);
   await assert.rejects(a.api('/api/session/plan', { json: { drill: 'sentence' } }), /未知的练法/);
+});
+
+test('首页统计跟练法走：纯单词模式不算整句', async () => {
+  const a = await seeded();
+  const ctx = await a.api('/api/stats');
+  const word = await a.api('/api/stats?drill=word');
+  assert.deepEqual([ctx.drill, ctx.items, ctx.new, ctx.wordbook], ['context', 10, 10, 10]);
+  assert.deepEqual([word.drill, word.items, word.new, word.wordbook], ['word', 4, 4, 10]);
+  assert.equal(word.items, (await a.api('/api/session/plan', { json: { mode: 'all', drill: 'word' } })).total);
+  await assert.rejects(a.api('/api/stats?drill=sentence'), /未知的练法/);
 });
 
 test('我的分组：增删改、删词和已会时清理', async () => {

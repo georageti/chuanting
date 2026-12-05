@@ -151,6 +151,7 @@ test('消息校验：不在房间里、看不懂的消息、结束后再交都�
   assert.equal(B.handle(m, tok('a'), { t: 'dance' }, 1, cfg).error, '看不懂的消息');
   assert.equal(B.handle(m, tok('a'), { t: 'ready', on: true }, 1, cfg).changed, true);
   assert.equal(m.players[tok('a')].ready, true);
+  assert.equal(B.handle(m, tok('a'), { t: 'ready', on: true }, 1, cfg).changed, undefined, '准备状态没变就不存');
   assert.equal(B.handle(m, tok('a'), { t: 'leave' }, 2, cfg).leave, true);
   assert.equal(m.players[tok('a')], undefined);
   const env = B.config({ BATTLE_GRACE_MS: '500', BATTLE_HOST_MS: 'x' });

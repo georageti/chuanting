@@ -57,7 +57,7 @@ function harness({ search = '', info = {}, confirmAnswer = true } = {}) {
       return json({ error: 'not found' }, 404);
     }
     if (url === '/api/settings') return json({ study: { session_size: 100, read_mode: 'cloze' } });
-    if (url === '/api/stats') return json({ due: 0, new: 0, items: 0, learnedToday: 0, dailyNew: 20, mastered: 0, today: 0,
+    if (url.startsWith('/api/stats')) return json({ due: 0, new: 0, items: 0, learnedToday: 0, dailyNew: 20, mastered: 0, today: 0,
       history: Array.from({ length: 14 }, () => ({ day: '2026-12-05', n: 0 })) });
     if (url === '/api/items/direct') return json({ added: body.items.length, keys: body.items.map((i) => i.key) });
     if (url === '/api/review') throw new Error('对战里不该写复习记录');

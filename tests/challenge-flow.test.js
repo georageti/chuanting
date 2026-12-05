@@ -52,7 +52,7 @@ function harness({ search = '', confirmAnswer = true } = {}) {
       return json({ error: 'not found' }, 404);
     }
     if (url === '/api/settings') return json({ study: { session_size: 100, read_mode: 'cloze' } });
-    if (url === '/api/stats') return json({ due: 0, new: 0, items: 0, learnedToday: 0, dailyNew: 20, mastered: 0, today: 0,
+    if (url.startsWith('/api/stats')) return json({ due: 0, new: 0, items: 0, learnedToday: 0, dailyNew: 20, mastered: 0, today: 0,
       history: Array.from({ length: 14 }, () => ({ day: '2026-12-05', n: 0 })) });
     if (url === '/api/items/direct') return json({ added: body.items.length, keys: body.items.map((i) => i.key) });
     if (url === '/api/review') throw new Error('挑战里不该写复习记录');
@@ -174,7 +174,7 @@ test('从生词本的一组发起挑战：去掉整句，释义截短，带上�
   assert.equal(body.title, 'Unit 3');
   assert.equal(body.name, '小王');
   assert.deepEqual(JSON.parse(JSON.stringify(body.words)), [
-    { key: 'apple', kind: 'word', meaning: '苹果' }, { key: 'abandon', kind: 'word', meaning: '抛弃，放弃' }]);
+    { key: 'apple', kind: 'word', meaning: '苹果' }, { key: 'abandon', kind: 'word', meaning: '放弃计划' }]);
   assert.equal(h.CH.code, 'ABCDEF', '发起后打开新挑战');
 });
 

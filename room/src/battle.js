@@ -117,7 +117,7 @@ export function handle(m, token, msg, now, cfg) {
   if (!p) return { error: '你不在这个房间里，请刷新页面' };
   switch (msg?.t) {
     case 'ready':
-      if (m.state !== 'lobby') return {};
+      if (m.state !== 'lobby' || p.ready === !!msg.on) return {};  // 没变就不存不广播，连点也不多写一行
       p.ready = !!msg.on;
       return { changed: true };
     case 'start': {

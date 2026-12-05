@@ -61,6 +61,7 @@ CREATE TABLE IF NOT EXISTS known(key TEXT PRIMARY KEY, added REAL);
 CREATE TABLE IF NOT EXISTS log(day TEXT, key TEXT, grade INT, mistakes INT, at REAL);
 CREATE TABLE IF NOT EXISTS groups(id TEXT PRIMARY KEY, name TEXT, created REAL);
 CREATE TABLE IF NOT EXISTS group_items(group_id TEXT, key TEXT, added REAL, PRIMARY KEY(group_id, key));
+CREATE INDEX IF NOT EXISTS group_items_key ON group_items(key);
 """
 
 _lock = threading.RLock()
@@ -388,11 +389,16 @@ def record(key: str, mistakes: int, peeked: bool, hinted: bool) -> dict | None:
     return {"grade": g, "state": state}
 
 
-def stats() -> dict:
-    items = [_item_row(r) for r in q("SELECT * FROM items")]
+def stats(drill: str = "context") -> dict:
+    """首页统计。纯单词模式不练整句，复习、新词、全部这几个数也不算整句，和点进去练的个数对得上；
+    wordbook 是整个生词本的词数。今天练了几次、14 天记录、今天学了几个新词（每日新词名额）两种练法共用"""
+    all_items = [_item_row(r) for r in q("SELECT * FROM items")]
+    items = [i for i in all_items if i["kind"] != "sentence"] if drill == "word" else all_items
     day = srs.today()
     learned = [i for i in items if i["state"]]
     return {
+        "drill": drill,
+        "wordbook": len(all_items),
         "items": len(items),
         "new": len(items) - len(learned),
         "due": sum(1 for i in learned if i["state"]["due"] <= day),

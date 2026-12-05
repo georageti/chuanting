@@ -66,10 +66,11 @@ def make_card(item: dict, ctx: dict) -> dict | None:
 
 
 def word_meaning(tr: str) -> str:
-    """纯单词模式的释义：去掉“本文：…”那段语境释义，只留词典的第一个义项；没有词典释义时才用语境释义"""
+    """纯单词模式的释义：有“本文：…”的用文章里的意思（词是从文章里收的，要记的就是这个意思），
+    只去掉“本文：”三个字；没有本文意思时取词典的第一个义项。2026-12-05 优化书第三节第 1 条改的"""
     if tr.startswith("本文："):
         ctx, _, rest = tr[3:].partition("；")
-        return meaning_of(rest) if rest.strip() else ctx.strip()
+        return ctx.strip()[:40] if ctx.strip() else meaning_of(rest)
     return meaning_of(tr)
 
 
@@ -153,8 +154,8 @@ def scan_text(content: str, cfg: dict) -> tuple[list[dict], dict]:
 # ---------- 接口 ----------
 
 @app.get("/api/stats")
-def api_stats():
-    return store.stats()
+def api_stats(drill: str = "context"):
+    return store.stats(drill_of({"drill": drill}))
 
 
 @app.get("/api/settings")
