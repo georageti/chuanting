@@ -131,7 +131,7 @@ web/         网页（原生 JS，支持深色模式）；typer.js 是纯单词�
   icons/       taste-skill icons.mjs 下载的图标，来源见 icons-credits.json
 scripts/build_dict.py   把 ECDICT 预处理成 data/dict.sqlite
 scripts/build_mobile_dict.py  生成手机版的精简词典 mobile/dict/，并从 Python 导出共享常量 mobile/lib/shared.js
-scripts/build_site.py   拼出手机网页版 dist/site/（GitHub Actions 推送后自动发布到 Pages；正式地址用 room/ 里的 npm run deploy:site 发到 EdgeOne）
+scripts/build_site.py   拼出手机网页版 dist/site/（推到 main 后 GitHub Actions 自动发布到 EdgeOne 正式地址和 Pages 旧地址）
 mobile/      手机网页版：boot.js 启动；lib/ 里是 Python 后端的 JS 移植（识别、AI、复习、本地接口）；vendor/ 是打包好的 Claude 官方 SDK
 tests/mobile/  手机版本地接口测试（node --test tests/mobile/，含分组、IndexedDB 升级、网站构建的版本号）、与 Python 版的识别对拍（node tests/mobile/parity.mjs）、
                Mac 和手机学习记录互导对拍（node tests/mobile/backup-parity.mjs）
@@ -190,9 +190,19 @@ powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
 cd room && npm install
 npm test                # 单元测试 + 端到端测试
 npm run dev             # 本机跑在 127.0.0.1:8788；网页里执行 localStorage.setItem('chuanting.roombase','http://127.0.0.1:8788') 改连本机
-npm run deploy          # 发布 Worker（需要先 npx wrangler login）
-npm run deploy:site     # 拼网站并发布到 EdgeOne（需要先 npx edgeone login）
+npm run deploy          # 手动发布 Worker（需要先 npx wrangler login）
+npm run deploy:site     # 手动拼网站并发布到 EdgeOne（需要先 npx edgeone login）
 ```
+
+### 自动发布
+
+推到 main 以后，GitHub Actions 先跑测试：
+
+- `web/`、`mobile/`、`scripts/build_site.py` 有改动 → `.github/workflows/pages.yml`：前端测试通过后，同时发布到 EdgeOne（ting.chuanstudio.cn）和 GitHub Pages，不用再手动跑 `npm run deploy:site`。
+- `room/src`、`room/test`、`wrangler.toml` 有改动 → `.github/workflows/room.yml`：只跑联机服务的单元测试和端到端测试；Worker 仍用上面的 `npm run deploy` 发布。
+- 测试没过就不发布；Actions 页面也能手动点 “Run workflow” 重发。
+
+发布到 EdgeOne 要用仓库的 secret `EDGEONE_API_TOKEN`（Settings → Secrets and variables → Actions）。最省事的是跑 `bash scripts/set_deploy_secrets.sh edgeone-cli`：直接用 `npx edgeone login` 时自动生成、存在 `~/.edgeone` 里的令牌（永不过期），不用复制粘贴。也可以在 EdgeOne Makers 控制台“设置 → API Token”里新建一个（在 chuanting-web 所在的工作空间里，过期时间选“永久有效”），再跑 `bash scripts/set_deploy_secrets.sh edgeone` 粘贴进去。
 
 接口：`POST /api/challenges` 发起（带 `kind: "battle"` 开的是实时对战），`GET /api/challenges/:code` 查看排行榜或对战状态，`POST /api/challenges/:code/start` 开始，`POST /api/challenges/:code/submit` 交卷，`GET /api/challenges/:code/ws?token=…&name=…` 实时对战的 WebSocket（消息格式见 `room/src/battle.js` 和 `web/battle.js`）。请求体不超过 64KB，昵称不超过 16 个字。把 `chuanting.roombase` 设成空字符串可以关掉网页里的挑战和对战入口。
 

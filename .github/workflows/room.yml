@@ -1,0 +1,37 @@
+name: 测试联机服务
+
+# room/ 的服务端代码有改动推到 main 时，跑联机服务的测试（单元 + 本机 wrangler dev 端到端）。
+# 这里只测试不发布：Worker（room.chuanstudio.cn）用 cd room && npm run deploy 发布。
+on:
+  push:
+    branches: [main]
+    paths:
+      - "room/src/**"
+      - "room/test/**"
+      - "room/wrangler.toml"
+      - "room/package.json"
+      - "room/package-lock.json"
+      - ".github/workflows/room.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: room
+    env:
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: room/package-lock.json
+      - run: npm ci
+      - name: 测试
+        run: npm test

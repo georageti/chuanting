@@ -1,6 +1,8 @@
 name: 发布手机网页版
 
-# web/ 或 mobile/ 有改动推到 main 时，自动拼出纯静态网站并发布到 GitHub Pages
+# web/ 或 mobile/ 有改动推到 main 时：先跑前端测试，通过了再拼出纯静态网站，同时发布到
+#   - EdgeOne（正式地址 ting.chuanstudio.cn，Makers 项目 chuanting-web，海外区）：要用仓库的 secret EDGEONE_API_TOKEN
+#   - GitHub Pages（旧地址 georageti.github.io/chuanting，页面顶上提示搬家）
 on:
   push:
     branches: [main]
@@ -8,21 +10,67 @@ on:
       - "web/**"
       - "mobile/**"
       - "scripts/build_site.py"
+      - "tests/*.test.js"
+      - "tests/mobile/**"
+      - "room/package.json"
+      - "room/package-lock.json"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
-
-concurrency:
-  group: pages
-  cancel-in-progress: true
 
 jobs:
-  deploy:
+  test:
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: 测试网页前端和手机版
+        run: node --test tests/*.test.js tests/mobile/
+
+  edgeone:
+    needs: test
+    runs-on: ubuntu-latest
+    # 发布排队、不中途取消
+    concurrency:
+      group: edgeone
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: room/package-lock.json
+      - name: 装 EdgeOne 命令行（版本跟 room/package-lock.json 走）
+        run: npm ci
+        working-directory: room
+      - name: 拼网站
+        run: python3 -I scripts/build_site.py dist/site
+      - name: 发布到 EdgeOne
+        working-directory: room
+        env:
+          EDGEONE_API_TOKEN: ${{ secrets.EDGEONE_API_TOKEN }}
+        run: |
+          if [ -z "$EDGEONE_API_TOKEN" ]; then
+            echo "::error::仓库里缺 EDGEONE_API_TOKEN，见 README 的“自动发布”"
+            exit 1
+          fi
+          npx edgeone makers deploy ../dist/site -n chuanting-web -a overseas -t "$EDGEONE_API_TOKEN" --skip-ai-gateway-sync
+
+  pages:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: true
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
