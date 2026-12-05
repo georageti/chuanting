@@ -4,3 +4,8 @@ public/dict/
 .results-token
 .dev.vars
 eo/dict/
+
+# Tencent Cloud EdgeOne
+.env
+.edgeone/*
+.tef_dist/*
