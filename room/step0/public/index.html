@@ -133,14 +133,15 @@ function pageLoad() {
   };
 }
 
-// 2. 普通请求来回 10 次。Cloudflare 问 /ping；EdgeOne 取一个很小的文件
+// 2. 普通请求来回 10 次。Cloudflare 问 /ping；EdgeOne 取一个很小的文件（不带参数：EdgeOne 的头部规则按原路径匹配，
+//    带了参数就没有 CORS 头；文件在边缘缓存，浏览器 no-store 每次照样发请求，测的是到边缘节点的来回）
 async function httpPing(which, n = 10) {
   const t = [];
   let colo = null, fail = 0, error = null;
   for (let i = 0; i < n; i++) {
     const s = performance.now();
     try {
-      const r = await fetch(which === 'cf' ? `/ping?i=${i}&r=${Math.random()}` : `${EO}/ping.txt?i=${i}&r=${Math.random()}`, { cache: 'no-store' });
+      const r = await fetch(which === 'cf' ? `/ping?i=${i}&r=${Math.random()}` : `${EO}/ping.txt`, { cache: 'no-store' });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       if (which === 'cf') colo = (await r.json()).colo; else await r.text();
       t.push(performance.now() - s);
@@ -158,13 +159,16 @@ async function dictDownload(which) {
   const s = performance.now();
   const tick = setInterval(() => step('dict', `${label} ${((performance.now() - s) / 1000).toFixed(0)} 秒…`, true), 500);
   try {
+    // 不加随机参数：浏览器 no-store 照样重新下载，但 CDN 边缘缓存能用上，和真实使用一样
+    const hits = [];
     const sizes = await Promise.all(['words', 'forms', 'phrases'].map(async (f) => {
-      const r = await fetch(`${base}dict/${f}.json.gz?r=${Math.random()}`, { cache: 'no-store' });
+      const r = await fetch(`${base}dict/${f}.json.gz`, { cache: 'no-store' });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      hits.push(r.headers.get(which === 'cf' ? 'cf-cache-status' : 'eo-cache-status') || '');
       return (await r.arrayBuffer()).byteLength;
     }));
     const ms = performance.now() - s, bytes = sizes.reduce((a, b) => a + b, 0);
-    return { ms: r0(ms), mb: +(bytes / 1e6).toFixed(2), mbps: +((bytes * 8 / 1e6) / (ms / 1000)).toFixed(1) };
+    return { ms: r0(ms), mb: +(bytes / 1e6).toFixed(2), mbps: +((bytes * 8 / 1e6) / (ms / 1000)).toFixed(1), cache: hits.join(',') };
   } catch (e) {
     return { error: String(e.message || e), ms: r0(performance.now() - s) };
   } finally {
