@@ -4,6 +4,7 @@ main = "src/index.js"
 compatibility_date = "2026-12-01"
 # workers.dev 在国内基本打不开，只用自己的域名
 workers_dev = false
+preview_urls = false
 routes = [{ pattern = "test.chuanstudio.cn", custom_domain = true }]
 
 # 测速页和 3MB 词典（词典由 npm run prepare-assets 从 mobile/dict 复制过来）
