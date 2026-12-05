@@ -73,7 +73,7 @@ function harness({ search = '', info = {}, confirmAnswer = true } = {}) {
     setTimeout: (fn) => { fn(); return 0; }, clearTimeout() {}, setInterval: () => 0, clearInterval() {}, console,
   });
   vm.runInContext(['typer.js', 'app.js', 'room.js', 'battle.js'].map((f) => fs.readFileSync(path.join(__dirname, '../web', f), 'utf8')).join('\n')
-    + '\nglobalThis.testAPI = { P, CH, BT, BT_NET, nextCard, typeChar, giveUp, Audio_, createChallenge, netLogText, battlePing };', context);
+    + '\nglobalThis.testAPI = { P, CH, BT, BT_NET, nextCard, typeChar, giveUp, Audio_, createChallenge, netLogText, battlePing, battleInvite };', context);
   const app = context.testAPI;
   app.Audio_.playCloze = app.Audio_.say = app.Audio_.stop = () => {};
   app.Audio_.prefetch = (c) => prefetched.push(c.key);
@@ -457,4 +457,41 @@ test('网络记录：连上、对时、心跳、断线重连、状态变化、�
     assert.match(text, re);
   }
   assert.equal(h.BT_NET.drops, 1);
+});
+
+test('每局几个词：房主在大厅里能选（5、10、20、30 里比题库少的加“全部”），点了发 per；别人只看到“每局 N 个词（从 M 个里抽）”', async () => {
+  const h = harness({ search: '?room=K7M2QX', info: { joined: true, count: 10, pool: 25 } });
+  await h.flush();
+  assert.match(h.element('#bt-sub').textContent, /每局 10 个词（从 25 个里抽）/, '还没连上时用查询接口的数');
+  h.ws().open();
+  const host = (count, o = {}) => state('lobby', { count, pool: 25, players: [player({ name: '小王', me: true, host: true })], me: mine({ host: true }), ...o });
+  h.ws().recv(host(10));
+  assert.equal(h.element('#bt-per').hidden, false);
+  const seg = h.element('#bt-per-seg').innerHTML;
+  assert.deepEqual([...seg.matchAll(/data-per="(\d+)"/g)].map((x) => +x[1]), [5, 10, 20, 25]);
+  assert.match(seg, /data-per="10" class="on" aria-pressed="true"/);
+  assert.match(seg, />全部 25</);
+  h.element('#bt-per-seg').handlers.click({ target: { closest: () => ({ dataset: { per: '20' } }) } });
+  assert.deepEqual(plain(h.ws().of('per').at(-1)), { t: 'per', n: 20 });
+  h.ws().recv(host(20));
+  assert.match(h.element('#bt-sub').textContent, /每局 20 个词（从 25 个里抽）/);
+  assert.match(h.battleInvite(), /每局 20 个词（从 25 个里抽）/);
+
+  // 不是房主：看不到选择，标题里照样写着每局几个词
+  h.ws().recv(host(20, { players: [player({ name: '老张', host: true }), player({ name: '小王', me: true })], me: mine() }));
+  assert.equal(h.element('#bt-per').hidden, true);
+  // 开赛后：只写这一局几个词
+  h.ws().recv({ t: 'words', words: WORDS, round: 1 });
+  h.ws().recv(state('countdown', { count: 3, pool: 25, startAt: Date.now() + 3000 }));
+  assert.match(h.element('#bt-sub').textContent, / · 3 个词 · /);
+  assert.equal(h.element('#bt-per').hidden, true);
+});
+
+test('每局几个词：题库只有 5 个词以内时不用选', async () => {
+  const h = harness({ search: '?room=K7M2QX', info: { joined: true } });
+  await h.flush();
+  h.ws().open();
+  h.ws().recv(state('lobby', { count: 3, pool: 3, players: [player({ name: '小王', me: true, host: true })], me: mine({ host: true }) }));
+  assert.equal(h.element('#bt-per').hidden, true);
+  assert.match(h.element('#bt-sub').textContent, / · 3 个词 · /);
 });

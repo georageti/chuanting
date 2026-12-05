@@ -306,6 +306,10 @@ try {
       assert.equal(st.misses, null);
     }
     assert.equal(B.state().me.host, true);
+    B.send({ t: 'per', n: 2 });
+    await C2.until((c) => c.state()?.count === 2 && c.state().pool === 3, '大家看到每局 2 个词（题库 3 个）');
+    B.send({ t: 'per', n: 3 });
+    await C2.until((c) => c.state()?.count === 3, '改回全部');
     const E = connect(battle, tok('e'), '新来的');
     await E.until((c) => c.state()?.me && c.state().players.length === 4, '新人进了第 2 局');
     B.send({ t: 'start' });
@@ -320,6 +324,13 @@ try {
     assert.equal(A.state().me.idx, 0, '上一局的旧成绩不算');
     A.send(W(0, true, { round: 2 }));
     await E.until((c) => c.state()?.players.find((p) => p.name === '老张')?.idx === 1, '第 2 局照常计分');
+    // 限速：一个连接 1 秒内最多处理 20 条，刷屏的多出来的直接丢掉
+    const syncs = () => A.msgs.filter((m) => m.t === 'sync').length;
+    const before = syncs();
+    for (let k = 0; k < 40; k++) A.send({ t: 'sync', c: k });
+    await sleep(1200);
+    const got = syncs() - before;
+    assert.ok(got >= 1 && got <= 20, `1 秒内回了 ${got} 条，应该不超过 20 条`);
     for (const c of [A, B, C2, E]) c.ws.close();
   });
 

@@ -425,7 +425,7 @@ function renderBattle() {
   const me = st?.me, state = info.state;
   $('#bt-title').textContent = info.title || '听音拼写对战';
   const round = info.round || 1;
-  $('#bt-sub').textContent = `${info.creator} 开的实时对战${round > 1 ? ` · 第 ${round} 局` : ''} · ${info.count} 个词 · ${st ? st.players.length : info.players}/${info.max} 人`;
+  $('#bt-sub').textContent = `${info.creator} 开的实时对战${round > 1 ? ` · 第 ${round} 局` : ''} · ${wordsText(info)} · ${st ? st.players.length : info.players}/${info.max} 人`;
   $('#bt-net').hidden = !BT.fatal && !BT.notice;
   $('#bt-net-text').textContent = BT.fatal || BT.notice;
   $('#bt-net').classList.toggle('is-bad', !!BT.fatal);
@@ -435,6 +435,13 @@ function renderBattle() {
   if (!$('#bt-join').hidden && !$('#bt-name').value) $('#bt-name').value = lsGet('chuanting.nick', '');
   const lobby = !!me && state === 'lobby' && !BT.fatal;
   $('#bt-lobby').hidden = !lobby;
+  // 每局几个词：只有房主能选；题库不超过 5 个词时只有“全部”，不用选
+  const pool = st?.pool || st?.count || 0, choices = perChoices(pool);
+  $('#bt-per').hidden = !lobby || !me.host || choices.length < 2;
+  if (!$('#bt-per').hidden) {
+    $('#bt-per-seg').innerHTML = choices.map((n) => `<button data-per="${n}" class="${n === st.count ? 'on' : ''}" aria-pressed="${n === st.count}">`
+      + `${n === pool ? `全部 ${n}` : n}</button>`).join('');
+  }
   if (lobby) {
     const others = st.players.filter((p) => !p.host && p.online);
     const waiting = others.filter((p) => !p.ready).length;
@@ -478,9 +485,20 @@ function renderBattle() {
   battleTick();
 }
 
+/** 房主能选的每局词数：5、10、20、30 里比题库少的，加上“全部” */
+function perChoices(pool) {
+  return pool ? [5, 10, 20, 30].filter((n) => n < pool).concat(pool) : [];
+}
+
+/** 几个词：大厅里是“每局 10 个词（从 40 个里抽）”，开赛后是这一局几个词 */
+function wordsText(i) {
+  if (i.state !== 'lobby' || !i.pool || i.pool <= i.count) return `${i.count} 个词`;
+  return `每局 ${i.count} 个词（从 ${i.pool} 个里抽）`;
+}
+
 function battleInvite() {
   const i = BT.st || BT.info;
-  return `我在川听开了一个听音拼写对战房间${i.title ? `「${i.title}」` : ''}，${i.count} 个词，现在进来一起拼！\n`
+  return `我在川听开了一个听音拼写对战房间${i.title ? `「${i.title}」` : ''}，${wordsText(i)}，现在进来一起拼！\n`
     + `用手机浏览器打开：${SITE_BASE}/?room=${BT.code}\n（在微信里的话，点右上角“…”选“在浏览器打开”）\n`
     + `房间码：${BT.code}\n要同时在线，房主点开始以后就进不来了。`;
 }
@@ -508,6 +526,10 @@ if (typeof document !== 'undefined' && $('#practice-battle')) {
     if (!battleSend({ t: 'ready', on: !meRow?.ready })) toast('还没连上，稍等一下');
   });
   $('#bt-start').addEventListener('click', () => { if (!battleSend({ t: 'start' })) toast('还没连上，稍等一下'); });
+  $('#bt-per-seg').addEventListener('click', (e) => {
+    const b = e.target.closest?.('[data-per]');
+    if (b && !battleSend({ t: 'per', n: Number(b.dataset.per) })) toast('还没连上，稍等一下');
+  });
   $('#bt-retry').addEventListener('click', () => { BT.tries = 0; BT.opened = false; battleConnect(); renderBattle(); });
   $('#bt-add-wrong').addEventListener('click', async () => {
     if (await addWordsToBook(BT.wrong || [])) { BT.added = true; renderBattle(); }

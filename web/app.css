@@ -495,6 +495,8 @@ input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent);
 .bt-center { text-align: center; margin-top: var(--s-3); }
 .bt-row { gap: var(--s-4); }
 .bt-next { margin: var(--s-3) 0 0; font-size: var(--t-small); line-height: 1.7; }
+.bt-per { display: flex; flex-wrap: wrap; flex-basis: 100%; align-items: center; gap: var(--s-2) var(--s-3); font-size: var(--t-small); color: var(--muted); }
+.bt-per .seg { margin-left: 0; }
 .bt-log { margin: var(--s-6) var(--s-1) 0; font-size: var(--t-small); color: var(--muted); }
 .bt-log summary { cursor: pointer; }
 .bt-log__tip { margin: var(--s-3) 0 0; line-height: 1.7; }

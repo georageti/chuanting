@@ -2,7 +2,9 @@
 // 规则见方案第二版 5.2、5.3 节：
 // - 状态：lobby（大厅）→ countdown（倒计时 3.5 秒）→ playing（进行中）→ finished（结束）。开始以后不再进新人，最多 8 人；
 // - 再来一局（2026-12-05 优化书第 5 条）：结束后房主点“再来一局”回到大厅（finished → lobby），人都留下，进度和准备清空，
-//   题目换个顺序，局数 round 加一；房主不在线时谁点谁当房主。客户端报成绩带上 round，上一局的旧消息不会算进这一局；
+//   局数 round 加一；房主不在线时谁点谁当房主。客户端报成绩带上 round，上一局的旧消息不会算进这一局；
+// - 每局词数：开房间时的词是题库（pool），房主在大厅里选每局几个（per，默认 10 个，可选 5/10/20/30/全部）。
+//   开赛时才抽这一局的题目（words）：先抽前几局没出过的，题库出完一遍再从头来；全部都考时每局换个顺序；
 // - 计时以服务器为准：每拼完一个词，记“收到的时间 − 开赛时间”；按顺序提交，重复提交不会多算；
 // - 全员拼完，或者第一名拼完 60 秒后，统一公布排名；比赛中掉线 60 秒，按当时的进度算完；
 // - 大厅里房主掉线 15 秒，房主交给最早进来、还在线的人；大厅里掉线 30 秒的人让出名额；
@@ -13,6 +15,7 @@ import { BadRequest, uniqueName, DAY, missCounts } from './challenge.js';
 
 export const BATTLE_TTL = DAY;
 export const DEFAULTS = { countdown: 3500, grace: 60000, hostGrace: 15000, lobbyDrop: 30000, raceDrop: 60000, maxPlayers: 8 };
+export const PER_DEFAULT = 10;
 
 /** 时间参数：正式环境用默认值；端到端测试用环境变量改短 */
 export function config(env = {}) {
@@ -33,19 +36,49 @@ const clampInt = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.floor(Number(v) |
 
 export function newBattle({ code, title, creator, token, words, now, ttl }) {
   // 房主先记成发起人；发起人一直没连上来，15 秒后照常移交
-  return { kind: 'battle', code, title, creator, creatorToken: token, words, createdAt: now, expireAt: now + ttl, ttl, round: 1,
+  return { kind: 'battle', code, title, creator, creatorToken: token, pool: words, per: Math.min(PER_DEFAULT, words.length), used: [],
+    words, createdAt: now, expireAt: now + ttl, ttl, round: 1,
     state: 'lobby', host: token, hostAwayAt: now, startAt: null, graceEndAt: null, endedAt: null, players: {} };
 }
 
-/** 题目换个顺序：洗牌；两个词以上时保证和原来的顺序不一样 */
-export function reshuffle(words, random = Math.random) {
-  const out = words.slice();
+// 这个版本之前开的房间没有 pool 和 per：题库就是 words，每局全部都考
+export const poolOf = (m) => m.pool || m.words;
+export const perOf = (m) => Math.max(1, Math.min(poolOf(m).length, m.per || poolOf(m).length));
+
+function shuffle(list, random = Math.random) {
+  const out = list.slice();
   for (let i = out.length - 1; i > 0; i--) {
     const j = Math.floor(random() * (i + 1));
     [out[i], out[j]] = [out[j], out[i]];
   }
+  return out;
+}
+
+/** 题目换个顺序：洗牌；两个词以上时保证和原来的顺序不一样 */
+export function reshuffle(words, random = Math.random) {
+  const out = shuffle(words, random);
   if (out.length > 1 && out.every((w, i) => w === words[i])) [out[0], out[1]] = [out[1], out[0]];
   return out;
+}
+
+/**
+ * 抽这一局的题目，返回 {words, used}（used 是这一轮已经出过的词）。
+ * 全部都考：第一局按生词本里的顺序，之后每局换个顺序；
+ * 只考一部分：先从没出过的里随机抽，不够再从出过的里补，这时题库算出完一遍，从这一局重新记。
+ */
+export function draw(m, random = Math.random) {
+  const pool = poolOf(m), n = perOf(m);
+  if (n >= pool.length) {
+    if ((m.round || 1) === 1) return { words: pool.slice(), used: [] };
+    const same = m.words.length === pool.length && m.words.every((w) => pool.includes(w));
+    return { words: reshuffle(same ? m.words : pool, random), used: [] };
+  }
+  const seen = new Set(m.used || []);
+  const pick = shuffle(pool.filter((w) => !seen.has(w.key)), random).slice(0, n);
+  if (pick.length === n) return { words: pick, used: [...seen, ...pick.map((w) => w.key)] };
+  const more = shuffle(pool.filter((w) => seen.has(w.key)), random).slice(0, n - pick.length);
+  const words = pick.concat(more);
+  return { words, used: words.map((w) => w.key) };
 }
 
 /** 进房间或重连。新人只能在大厅里进，人满了不能进 */
@@ -139,6 +172,7 @@ export function handle(m, token, msg, now, cfg) {
       if (m.state !== 'lobby') return {};
       if (m.host !== token) return { error: '只有房主能开始' };
       for (const q of list(m)) if (!q.online) delete m.players[q.token]; // 掉线的人不参加这一局
+      Object.assign(m, draw(m));
       m.state = 'countdown';
       m.startAt = now + cfg.countdown;
       m.hostAwayAt = null;
@@ -175,7 +209,7 @@ export function handle(m, token, msg, now, cfg) {
       if (m.state !== 'finished') return {};
       if (m.host !== token && m.players[m.host]?.online) return { error: '只有房主能开下一局' };
       Object.assign(m, { state: 'lobby', round: (m.round || 1) + 1, host: token, hostAwayAt: null,
-        startAt: null, graceEndAt: null, endedAt: null, words: reshuffle(m.words) });
+        startAt: null, graceEndAt: null, endedAt: null }); // 题目开赛时再抽
       // 一直有人在玩的房间不过期（每开一局，过期时间往后推到“现在 + 房间时长”）
       m.expireAt = Math.max(m.expireAt, now + (m.ttl || BATTLE_TTL));
       for (const q of list(m)) {
@@ -183,6 +217,14 @@ export function handle(m, token, msg, now, cfg) {
           finished: false, left: false, cut: false });
         if (!q.online) q.offlineAt = now; // 掉线的人按大厅的规矩：30 秒内回来还在
       }
+      return { changed: true };
+    }
+    case 'per': {
+      if (m.state !== 'lobby') return {};
+      if (m.host !== token) return { error: '只有房主能改每局词数' };
+      const n = clampInt(msg.n, 1, poolOf(m).length);
+      if (n === perOf(m)) return {};
+      m.per = n;
       return { changed: true };
     }
     case 'leave':
@@ -227,7 +269,7 @@ export function snapshot(m, token, now, cfg) {
   });
   const p = m.players[token];
   return {
-    t: 'state', kind: 'battle', code: m.code, title: m.title, creator: m.creator, count: m.words.length, max: cfg.maxPlayers, round: m.round || 1,
+    t: 'state', kind: 'battle', code: m.code, title: m.title, creator: m.creator, ...counts(m), max: cfg.maxPlayers, round: m.round || 1,
     state: m.state, now, startAt: m.startAt, graceEndAt: m.graceEndAt, expireAt: m.expireAt, players, owner,
     misses: fin ? missCounts(m.words.length, list(m).map((p) => ({ wrong: wrongOf(p), reach: p.idx }))) : null,
     me: p ? { id: p.pid, name: p.name, host: p.token === m.host, idx: p.idx, marks: p.marks, keys: p.keys, finished: p.finished,
@@ -237,5 +279,10 @@ export function snapshot(m, token, now, cfg) {
 
 /** 查询接口（GET）里给的概况：还没进房间的人用来决定显示什么 */
 export function summary(m) {
-  return { state: m.state, players: list(m).length, max: DEFAULTS.maxPlayers, round: m.round || 1 };
+  return { state: m.state, players: list(m).length, max: DEFAULTS.maxPlayers, round: m.round || 1, ...counts(m) };
+}
+
+/** 词数：count 是这一局几个词（大厅里是房主选的每局词数），pool 是题库一共几个 */
+function counts(m) {
+  return { count: m.state === 'lobby' ? perOf(m) : m.words.length, pool: poolOf(m).length };
 }

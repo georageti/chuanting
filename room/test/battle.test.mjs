@@ -193,8 +193,6 @@ test('再来一局：房主点了回到大厅，人留下、进度和准备清�
   assert.equal(m.round, 2);
   assert.equal(m.host, tok('a'));
   assert.deepEqual([m.startAt, m.graceEndAt, m.endedAt], [null, null, null]);
-  assert.notDeepEqual(m.words.map((w) => w.key), before, '题目换了顺序');
-  assert.deepEqual(m.words.map((w) => w.key).sort(), [...before].sort(), '还是这几个词');
   for (const p of Object.values(m.players)) {
     assert.equal(p.pid, pids[p.name], '还是原来的人');
     assert.deepEqual([p.ready, p.idx, p.marks, p.finished, p.left, p.cut, p.doneAt], [false, 0, [], false, false, false, null]);
@@ -208,8 +206,10 @@ test('再来一局：房主点了回到大厅，人留下、进度和准备清�
   assert.equal(s.round, 2);
   assert.equal(s.misses, null);
   assert.equal(B.summary(m).round, 2);
-  // 第二局照常开始、计分
+  // 第二局照常开始、计分；全部都考时开赛才换顺序
   B.handle(m, tok('a'), { t: 'start' }, now + 100, cfg);
+  assert.notDeepEqual(m.words.map((w) => w.key), before, '题目换了顺序');
+  assert.deepEqual(m.words.map((w) => w.key).sort(), [...before].sort(), '还是这几个词');
   B.tick(m, m.startAt, cfg);
   assert.equal(B.handle(m, tok('b'), word(0, true, { round: 1 }), m.startAt + 10, cfg).ack, true, '上一局的旧成绩不算');
   assert.equal(m.players[tok('b')].idx, 0);
@@ -236,6 +236,58 @@ test('再来一局：房主不在线时谁点谁当房主；结束后新人进�
   B.tick(late, late.startAt, cfg);
   B.handle(late, tok('a'), { t: 'again' }, 900, cfg);
   assert.equal(late.expireAt, 900 + B.BATTLE_TTL);
+});
+
+test('每局词数：默认 10 个；房主在大厅里改，别人不能改；超出范围夹到 1～题库大小；没变不存', () => {
+  const pool = cleanWords(Array.from({ length: 25 }, (_, i) => ({ key: `w${i}` })));
+  const m = B.newBattle({ code: 'K7M2QX', title: 'T', creator: '老张', token: tok('a'), words: pool, now: 0, ttl: B.BATTLE_TTL });
+  B.join(m, { token: tok('a'), name: 'a', now: 0 }, cfg);
+  B.join(m, { token: tok('b'), name: 'b', now: 1 }, cfg);
+  assert.equal(B.perOf(m), 10);
+  let s = B.snapshot(m, tok('b'), 2, cfg);
+  assert.deepEqual([s.count, s.pool], [10, 25], '大厅里 count 是每局词数');
+  assert.deepEqual([B.summary(m).count, B.summary(m).pool], [10, 25]);
+  assert.equal(B.handle(m, tok('b'), { t: 'per', n: 5 }, 3, cfg).error, '只有房主能改每局词数');
+  assert.deepEqual(B.handle(m, tok('a'), { t: 'per', n: 10 }, 3, cfg), {}, '没变不存');
+  assert.equal(B.handle(m, tok('a'), { t: 'per', n: 999 }, 3, cfg).changed, true);
+  assert.equal(B.perOf(m), 25);
+  B.handle(m, tok('a'), { t: 'per', n: 0 }, 3, cfg);
+  assert.equal(B.perOf(m), 1);
+  B.handle(m, tok('a'), { t: 'per', n: 5 }, 3, cfg);
+  B.handle(m, tok('a'), { t: 'start' }, 4, cfg);
+  assert.equal(m.words.length, 5);
+  s = B.snapshot(m, tok('b'), 5, cfg);
+  assert.deepEqual([s.count, s.pool], [5, 25], '开赛后 count 是这一局的词数');
+  assert.deepEqual(B.handle(m, tok('a'), { t: 'per', n: 10 }, 5, cfg), {}, '开赛后不能改');
+  // 这个版本之前开的房间：没有 pool 和 per，全部都考
+  const old = room(0);
+  delete old.pool; delete old.per;
+  assert.deepEqual([B.poolOf(old).length, B.perOf(old)], [3, 3]);
+});
+
+test('抽题：先抽没出过的，题库出完一遍再从头来；全部都考时第一局按原顺序、之后换顺序', () => {
+  const pool = cleanWords(Array.from({ length: 25 }, (_, i) => ({ key: `w${i}` })));
+  const m = { pool, per: 10, used: [], words: pool, round: 1 };
+  const seen = [];
+  for (let r = 0; r < 3; r++) {
+    Object.assign(m, B.draw(m));
+    assert.equal(m.words.length, 10);
+    assert.equal(new Set(m.words.map((w) => w.key)).size, 10, '一局里不重复');
+    seen.push(m.words.map((w) => w.key));
+  }
+  assert.equal(new Set([...seen[0], ...seen[1]]).size, 20, '前两局 20 个词都不一样');
+  const fresh3 = seen[2].filter((k) => !seen[0].includes(k) && !seen[1].includes(k));
+  assert.equal(fresh3.length, 5, '第三局先把剩下的 5 个抽完，再从出过的里补 5 个');
+  assert.deepEqual([...m.used].sort(), [...seen[2]].sort(), '题库出完一遍，从这一局重新记');
+  const r4 = B.draw(m).words.map((w) => w.key);
+  assert.ok(r4.every((k) => !seen[2].includes(k)), '第四局不和第三局重复');
+
+  const all = { pool, per: 25, used: [], words: pool, round: 1 };
+  assert.deepEqual(B.draw(all).words.map((w) => w.key), pool.map((w) => w.key), '第一局全部都考：按原来的顺序');
+  Object.assign(all, B.draw(all), { round: 2 });
+  const r2 = B.draw(all).words;
+  assert.notDeepEqual(r2.map((w) => w.key), pool.map((w) => w.key), '之后每局换顺序');
+  assert.equal(r2.length, 25);
 });
 
 test('题目换顺序：洗牌结果和原来一样时交换前两个；一个词时不变', () => {

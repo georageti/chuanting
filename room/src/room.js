@@ -9,6 +9,7 @@ import * as B from './battle.js';
 
 const gone = () => ({ status: 404, error: '这个房间不存在，或者已经过期了' });
 const OPEN = 1;
+const RATE = 20;
 // 关闭连接的代码：4000 在别的页面打开了；4003 进不去（满了、已经开始）；4004 房间没了
 const CLOSE = { replaced: 4000, refused: 4003, gone: 4004 };
 
@@ -30,6 +31,7 @@ export class RoomDO extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.cfg = B.config(env);
+    this.rate = new WeakMap(); // 每个连接 1 秒内收了几条消息（对象休眠后清零，不要紧）
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
   }
 
@@ -50,7 +52,9 @@ export class RoomDO extends DurableObject {
   }
 
   async #schedule(m) {
-    await this.ctx.storage.setAlarm(m.kind === 'battle' ? B.nextAt(m, this.cfg) : m.expireAt);
+    const at = m.kind === 'battle' ? B.nextAt(m, this.cfg) : m.expireAt;
+    // 设 alarm 也算一次写入：时间没变就不重设。比赛中报一个词原来要写两次（房间 + alarm），现在一次
+    if ((await this.ctx.storage.getAlarm()) !== at) await this.ctx.storage.setAlarm(at);
   }
 
   async #commit(m) {
@@ -171,8 +175,16 @@ export class RoomDO extends DurableObject {
     return new Response(null, { status: 101, webSocket: client });
   }
 
+  /** 限速：每个连接 1 秒最多 RATE 条（正常拼词远到不了），多的直接丢掉，免得有人刷消息把每天的免费写入额度用完 */
+  #tooFast(ws) {
+    const now = Date.now();
+    let r = this.rate.get(ws);
+    if (!r || now - r.at >= 1000) { r = { at: now, n: 0 }; this.rate.set(ws, r); }
+    return ++r.n > RATE;
+  }
+
   async webSocketMessage(ws, raw) {
-    if (typeof raw !== 'string' || raw.length > 4096) return;
+    if (typeof raw !== 'string' || raw.length > 4096 || this.#tooFast(ws)) return;
     let msg;
     try { msg = JSON.parse(raw); } catch { return; }
     // 对时：客户端发本地时间 c，服务器带上自己的时间 s 原样回去，客户端用来估算时钟差
