@@ -7,7 +7,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const ROOM = 'https://room.chuanstudio.cn';
-const WORDS = [{ key: 'apple', kind: 'word', meaning: '苹果' }, { key: 'make up for', kind: 'phrase', meaning: '弥补' },
+const WORDS = [{ key: 'apple', kind: 'word', meaning: '苹果', phonetic: "'æpl" }, { key: 'make up for', kind: 'phrase', meaning: '弥补' },
   { key: 'banana', kind: 'word', meaning: '香蕉' }];
 
 function harness({ search = '', confirmAnswer = true } = {}) {
@@ -58,8 +58,11 @@ function harness({ search = '', confirmAnswer = true } = {}) {
     if (url === '/api/review') throw new Error('挑战里不该写复习记录');
     throw new Error(`Unexpected HTTP request: ${url}`);
   };
+  // 生词本多选栏的“发挑战 / 开对战”按钮（app.js 用 $$ 找到它们、挂上点击）
+  const selRoom = ['challenge', 'battle'].map((k) => ({ dataset: { selRoom: k }, disabled: false, handlers: {},
+    addEventListener(type, fn) { this.handlers[type] = fn; } }));
   const context = vm.createContext({
-    document: { querySelector: element, querySelectorAll: () => [], body: element('body'), addEventListener() {} },
+    document: { querySelector: element, querySelectorAll: (s) => (s === '[data-sel-room]' ? selRoom : []), body: element('body'), addEventListener() {} },
     fetch, crypto: globalThis.crypto, navigator: { userAgent: 'node' },
     prompt: () => '小王', confirm: () => confirmAnswer,
     matchMedia: () => ({ matches: true }), location: { hash: '', search, pathname: '/', hostname: 'ting.chuanstudio.cn' },
@@ -67,13 +70,14 @@ function harness({ search = '', confirmAnswer = true } = {}) {
     setTimeout: (fn) => { fn(); return 0; }, clearTimeout() {}, setInterval: () => 0, clearInterval() {}, console,
   });
   vm.runInContext(['typer.js', 'app.js', 'room.js'].map((f) => fs.readFileSync(path.join(__dirname, '../web', f), 'utf8')).join('\n')
-    + '\nglobalThis.testAPI = { P, CH, nextCard, typeChar, giveUp, peekTyper, Audio_, createChallenge, openChallenge };', context);
+    + '\nglobalThis.testAPI = { P, CH, WSEL, nextCard, typeChar, giveUp, peekTyper, Audio_, createChallenge, openChallenge,'
+    + ' setSelecting, updateSelBar, setWords: (w) => { WORDS = w; } };', context);
   const app = context.testAPI;
   app.Audio_.playCloze = app.Audio_.prefetch = app.Audio_.say = app.Audio_.stop = () => {};
   const flush = () => new Promise((r) => setImmediate(r));
   const type = (word) => { for (const ch of word) app.typeChar(ch); };
   const room = () => calls.filter(([u]) => u.startsWith(ROOM)).map(([u, b]) => [u.slice(ROOM.length).replace(/\?token=.*/, ''), b]);
-  return { ...app, element, calls, room, state, flush, type };
+  return { ...app, element, calls, room, state, flush, type, selRoom };
 }
 
 test('从挑战链接打开：直接进大厅，开始后拼写、跳过、交卷，不写复习记录', async () => {
@@ -98,6 +102,7 @@ test('从挑战链接打开：直接进大厅，开始后拼写、跳过、交�
 
   h.type('apple');
   assert.equal(h.P.cur.done, true);
+  assert.equal(h.element('#r-ph').textContent, "/'æpl/", '揭晓答案时显示题目带的音标');
   await h.flush();
   h.peekTyper();
   await h.nextCard();
@@ -167,7 +172,7 @@ test('退出时点“取消”就接着拼', async () => {
 test('从生词本的一组发起挑战：去掉整句，释义截短，带上组名', async () => {
   const h = harness();
   await h.createChallenge({ label: 'Unit 3', items: [
-    { key: 'apple', kind: 'word', translation: 'n. 苹果；苹果树' },
+    { key: 'apple', kind: 'word', translation: 'n. 苹果；苹果树', phonetic: "'æpl" },
     { key: 'abandon', kind: 'word', translation: '本文：放弃计划；vt. 抛弃，放弃，遗弃' },
     { key: 'It is fine.', kind: 'sentence', translation: '没事' }] });
   const [url, body] = h.room()[0];
@@ -175,8 +180,47 @@ test('从生词本的一组发起挑战：去掉整句，释义截短，带上�
   assert.equal(body.title, 'Unit 3');
   assert.equal(body.name, '小王');
   assert.deepEqual(JSON.parse(JSON.stringify(body.words)), [
-    { key: 'apple', kind: 'word', meaning: '苹果' }, { key: 'abandon', kind: 'word', meaning: '放弃计划' }]);
+    { key: 'apple', kind: 'word', meaning: '苹果', phonetic: "'æpl" }, { key: 'abandon', kind: 'word', meaning: '放弃计划', phonetic: '' }]);
   assert.equal(h.CH.code, 'ABCDEF', '发起后打开新挑战');
+});
+
+test('生词本多选：挑出来的词直接发挑战，按勾选的先后出题、去掉整句、带音标；发起后退出多选', async () => {
+  const h = harness();
+  h.setWords([{ key: 'apple', kind: 'word', translation: 'n. 苹果', phonetic: "'æpl" },
+    { key: 'banana', kind: 'word', translation: '香蕉', phonetic: '' },
+    { key: 'It is fine.', kind: 'sentence', translation: '没事', phonetic: '' }]);
+  h.setSelecting(true);
+  h.updateSelBar();
+  assert.equal(h.element('#w-bar-room').hidden, false, '有联机服务时显示');
+  assert.ok(h.selRoom.every((b) => b.disabled), '一个都没选时按不了');
+  for (const k of ['banana', 'It is fine.', 'apple']) h.WSEL.set(k, new Set());
+  h.updateSelBar();
+  assert.ok(h.selRoom.every((b) => !b.disabled));
+  await h.selRoom[0].handlers.click();
+  const [url, body] = h.room()[0];
+  assert.equal(url, '/api/challenges');
+  assert.equal(body.kind, 'challenge');
+  assert.equal(body.title, '挑出来的 2 个词');
+  assert.deepEqual(JSON.parse(JSON.stringify(body.words)), [
+    { key: 'banana', kind: 'word', meaning: '香蕉', phonetic: '' }, { key: 'apple', kind: 'word', meaning: '苹果', phonetic: "'æpl" }]);
+  assert.equal(h.CH.code, 'ABCDEF');
+  assert.equal(h.WSEL.size, 0, '发起成功后退出多选');
+});
+
+test('生词本多选：选的全是整句、或者发起失败，都不退出多选', async () => {
+  const h = harness();
+  h.setWords([{ key: 'It is fine.', kind: 'sentence', translation: '没事' }, { key: 'apple', kind: 'word', translation: '苹果' }]);
+  h.setSelecting(true);
+  h.WSEL.set('It is fine.', new Set());
+  await h.selRoom[0].handlers.click();
+  assert.equal(h.room().length, 0, '整句不发请求');
+  assert.match(h.element('#toast').textContent, /选的都是整句/);
+  assert.equal(h.WSEL.size, 1);
+  h.WSEL.set('apple', new Set());
+  h.state.createFails = 1;
+  await h.selRoom[0].handlers.click();
+  assert.equal(h.room().length, 1);
+  assert.equal(h.WSEL.size, 2, '发起失败还留着选的词，可以再点一次');
 });
 
 test('首页的挑战码输入：不合法的码不发请求', async () => {

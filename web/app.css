@@ -679,7 +679,8 @@ body.is-focus .stage--run { box-shadow: inset 0 0 140px color-mix(in oklab, var(
 .w-group__title { display: flex; align-items: baseline; gap: var(--s-2); }
 .w-group__title b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .w-group__title .muted { font-size: var(--t-label); white-space: nowrap; }
-.w-group__acts { display: flex; align-items: center; gap: var(--s-2); font-size: var(--t-label); }
+.w-group__acts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); font-size: var(--t-label); }
+.w-group__set { display: inline-flex; align-items: center; gap: var(--s-2); white-space: nowrap; }
 .w-group__sel { display: grid; place-items: center; }
 .w-group__sel input { width: 18px; height: 18px; accent-color: var(--accent); }
 .w-fold { display: grid; place-items: center; width: 32px; height: 32px; flex: none; border: 0; border-radius: var(--r-sm); background: none; color: var(--muted);
@@ -701,7 +702,7 @@ body.is-focus .stage--run { box-shadow: inset 0 0 140px color-mix(in oklab, var(
 .w-row.is-sel .w-check::after { content: ""; width: 9px; height: 5px; margin-top: -2px; border: solid var(--accent-ink); border-width: 0 0 2px 2px; transform: rotate(-45deg); }
 .w-bar { flex-wrap: wrap; gap: var(--s-3); }
 .w-bar .group-sel select, .group-sel--sm select { height: 36px; font-size: var(--t-small); }
-.w-bar__drill { display: inline-flex; align-items: center; gap: var(--s-2); font-size: var(--t-small); }
+.w-bar__drill { display: inline-flex; align-items: center; gap: var(--s-2); font-size: var(--t-small); white-space: nowrap; }
 .w-bar #w-bar-done { margin-left: auto; }
 .w-in-groups { font-size: var(--t-small); margin-top: var(--s-2); }
 

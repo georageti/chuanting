@@ -1229,10 +1229,12 @@ function renderWords() {
       + (g.items.length ? `<div class="w-prog"><span class="w-prog__bar" aria-hidden="true"><i style="width:${(p.learned / p.n) * 100}%"></i><i class="is-m" style="width:${(p.mastered / p.n) * 100}%"></i></span>`
         + `<span class="w-prog__txt">已学 ${p.learned}/${p.n} · 今天到期 ${p.due} · 已掌握 ${p.mastered}</span></div>` : '<div class="w-prog__txt muted">还没有词</div>')
       + '</div>'
-      + (g.items.length ? `<div class="w-group__acts"><span class="muted">练这组</span><button class="text-btn" data-drill-g="${gi}" data-drill="context">语境句</button>`
-        + `<button class="text-btn" data-drill-g="${gi}" data-drill="word">纯单词</button>`
-        + (ROOM_BASE ? `<button class="text-btn text-btn--accent" data-challenge-g="${gi}">发挑战</button>`
-          + `<button class="text-btn text-btn--accent" data-battle-g="${gi}">开对战</button>` : '') + '</div>' : '')
+      // 两小组按钮各自不断行：手机上放不下时整组换到下一行，而不是把每个按钮挤成竖排
+      + (g.items.length ? `<div class="w-group__acts"><span class="w-group__set"><span class="muted">练这组</span>`
+        + `<button class="text-btn" data-drill-g="${gi}" data-drill="context">语境句</button>`
+        + `<button class="text-btn" data-drill-g="${gi}" data-drill="word">纯单词</button></span>`
+        + (ROOM_BASE ? `<span class="w-group__set"><button class="text-btn text-btn--accent" data-challenge-g="${gi}">发挑战</button>`
+          + `<button class="text-btn text-btn--accent" data-battle-g="${gi}">开对战</button></span>` : '') + '</div>' : '')
       + '</div>';
   };
   // 改名、删除放在这个分组显示出来的第一个小组下面（切成几个小组时只放一次）
@@ -1318,6 +1320,8 @@ function updateSelBar() {
   $('#w-bar-group').disabled = !n;
   $('#w-bar-remove').hidden = !(n && [...WSEL.values()].some((s) => s.size));
   $$('[data-sel-drill]').forEach((b) => { b.disabled = !n; });
+  $('#w-bar-room').hidden = !ROOM_BASE;
+  $$('[data-sel-room]').forEach((b) => { b.disabled = !n; });
 }
 function askName(title, value = '') {
   const name = prompt(title, value);
@@ -1390,6 +1394,14 @@ $('#w-bar-remove').addEventListener('click', async () => {
 $$('[data-sel-drill]').forEach((b) => b.addEventListener('click', () => {
   const keys = [...WSEL.keys()];
   if (keys.length) startSession('all', keys, b.dataset.selDrill);
+}));
+// 多选的词直接发挑战 / 开对战：按勾选的先后出题，整句不算；发起成功就退出多选
+$$('[data-sel-room]').forEach((b) => b.addEventListener('click', async () => {
+  const byKey = new Map(WORDS.map((w) => [w.key, w]));
+  const items = [...WSEL.keys()].map((k) => byKey.get(k)).filter(Boolean);
+  if (!items.length) return;
+  const n = Math.min(100, items.filter((w) => w.kind !== 'sentence').length);
+  if (await createChallenge({ label: `挑出来的 ${n} 个词`, items, picked: true }, b.dataset.selRoom)) setSelecting(false);
 }));
 $('#w-fold-all').addEventListener('click', () => {
   const mode = $('#w-group').value;

@@ -10,7 +10,7 @@
 
 export const CODE_CHARS = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
 export const CODE_LEN = 6;
-export const LIMITS = { words: 100, body: 64 * 1024, name: 16, title: 30, key: 64, meaning: 60, players: 200, board: 50 };
+export const LIMITS = { words: 100, body: 64 * 1024, name: 16, title: 30, key: 64, meaning: 60, phonetic: 40, players: 200, board: 50 };
 export const DAY = 24 * 3600 * 1000;
 export const CHALLENGE_TTL = 7 * DAY;
 
@@ -41,7 +41,13 @@ export function cleanText(raw, max, fallback = '') {
 
 const KEY_RE = /^[\p{L}\p{N}][\p{L}\p{N} '’.\-]*$/u;
 
-/** 出题的词：只收单词和词组（最多 6 个词），去重，释义截短 */
+/** 音标：去掉两头的斜杠、方括号，截短；没有就是空串 */
+export function cleanPhonetic(raw) {
+  const s = cleanText(raw, 200).replace(/^[\s/[]+|[\s/\]]+$/g, '');
+  return [...s].slice(0, LIMITS.phonetic).join('');
+}
+
+/** 出题的词：只收单词和词组（最多 6 个词），去重，释义截短；音标可选（揭晓答案时显示，没有就不带这个字段） */
 export function cleanWords(raw) {
   if (!Array.isArray(raw) || !raw.length) bad('至少要有 1 个词');
   if (raw.length > LIMITS.words) bad(`一个挑战最多 ${LIMITS.words} 个词`);
@@ -53,7 +59,8 @@ export function cleanWords(raw) {
     const low = key.toLowerCase().replace(/’/g, "'");
     if (seen.has(low)) continue;
     seen.add(low);
-    out.push({ key, kind: key.includes(' ') ? 'phrase' : 'word', meaning: cleanText(w?.meaning, LIMITS.meaning) });
+    const phonetic = cleanPhonetic(w?.phonetic);
+    out.push({ key, kind: key.includes(' ') ? 'phrase' : 'word', meaning: cleanText(w?.meaning, LIMITS.meaning), ...(phonetic ? { phonetic } : {}) });
   }
   return out;
 }

@@ -68,7 +68,7 @@ function connect(code, token, name, origin = ORIGIN) {
   return c;
 }
 const W = (i, ok = true, extra = {}) => ({ t: 'word', i, ok, mistakes: ok ? 0 : 3, keys: { ok: (i + 1) * 5, total: (i + 1) * 6 }, ...extra });
-const WORDS = [{ key: 'apple', meaning: '苹果' }, { key: 'make up for', kind: 'phrase', meaning: '弥补' }, { key: 'banana' }];
+const WORDS = [{ key: 'apple', meaning: '苹果', phonetic: "/'æpl/" }, { key: 'make up for', kind: 'phrase', meaning: '弥补' }, { key: 'banana' }];
 let passed = 0;
 async function step(name, fn) {
   await fn();
@@ -114,6 +114,7 @@ try {
     const a = await call('POST', `/api/challenges/${code}/start`, { token: tok('a'), name: '小王' });
     assert.equal(a.status, 200);
     assert.deepEqual(a.data.words.map((w) => w.key), ['apple', 'make up for', 'banana']);
+    assert.deepEqual(a.data.words.map((w) => w.phonetic), ["'æpl", undefined, undefined], '音标去掉斜杠存下，没有的不带');
     assert.equal(a.data.name, '小王');
     startedA = a.data.startedAt;
     await sleep(300);
@@ -234,6 +235,7 @@ try {
       await c.until((x) => x.state()?.state === 'countdown', `${c.name} 倒计时`);
     }
     assert.deepEqual(A.msgs.find((m) => m.t === 'words').words.map((w) => w.key), ['apple', 'make up for', 'banana']);
+    assert.equal(A.msgs.find((m) => m.t === 'words').words[0].phonetic, "'æpl", '对战的题目也带音标');
     const wordsAt = A.msgs.findIndex((m) => m.t === 'words'), countdownAt = A.msgs.findIndex((m) => m.t === 'state' && m.state === 'countdown');
     assert.ok(wordsAt < countdownAt, '题目在倒计时状态之前到');
     await A.until((c) => c.state()?.state === 'playing', '进入比赛', 4000);

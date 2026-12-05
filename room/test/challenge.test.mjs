@@ -30,6 +30,21 @@ test('出题的词：去重、判断词组、截短释义，不收整句和奇�
   assert.throws(() => C.cleanWords([{ key: 'one two three four five six seven' }]), /不能用来出题/);
 });
 
+test('出题的词可以带音标：去斜杠方括号、截短，没有就不带', () => {
+  const w = C.cleanWords([
+    { key: 'apple', phonetic: " /'æpl/ " },
+    { key: 'banana', phonetic: '[bə\'nɑːnə]' },
+    { key: 'cherry', phonetic: '' },
+    { key: 'date', phonetic: 'x'.repeat(80) },
+    { key: 'egg', phonetic: '\u200b/eɡ/\n' },
+  ]);
+  assert.equal(w[0].phonetic, "'æpl");
+  assert.equal(w[1].phonetic, "bə'nɑːnə");
+  assert.equal('phonetic' in w[2], false, '没有音标就不存这个字段');
+  assert.equal([...w[3].phonetic].length, C.LIMITS.phonetic);
+  assert.equal(w[4].phonetic, 'eɡ');
+});
+
 test('昵称：去控制字符、按字截断；同名加 #2', () => {
   assert.equal(C.cleanText('  小\u200b王\n ', 16), '小王');
   assert.equal(C.cleanText('', 16, '匿名'), '匿名');

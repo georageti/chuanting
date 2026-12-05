@@ -293,7 +293,7 @@ test('从生词本开对战：发 kind=battle，开完直接进房间当房主�
   const [url, body] = h.room()[0];
   assert.equal(url, '/api/challenges');
   assert.equal(body.kind, 'battle');
-  assert.deepEqual(plain(body.words), [{ key: 'apple', kind: 'word', meaning: '苹果' }]);
+  assert.deepEqual(plain(body.words), [{ key: 'apple', kind: 'word', meaning: '苹果', phonetic: '' }]);
   assert.equal(h.room().length, 1, '开完不用再查一次');
   assert.match(h.ws().url, /\/api\/challenges\/BATTLE\/ws\?token=[0-9a-f]{32}&name=%E5%B0%8F%E7%8E%8B$/);
   h.ws().open();

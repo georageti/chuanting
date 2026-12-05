@@ -84,24 +84,27 @@ function leftText(expireAt) {
 const nickOf = (raw) => String(raw ?? '').replace(/\s+/g, ' ').trim().slice(0, 16);
 
 // ---------- 发起 ----------
-/** 从生词本的一组词发起：kind 是 'challenge'（挑战，各自拼）或 'battle'（实时对战，一起拼） */
+/** 从生词本的一组词（或多选挑出来的词）发起：kind 是 'challenge'（挑战，各自拼）或 'battle'（实时对战，一起拼）。
+ *  发起成功返回 true。题目带上音标，揭晓答案时显示。 */
 async function createChallenge(g, kind = 'challenge') {
   const battle = kind === 'battle';
   const what = battle ? '对战' : '挑战';
   const items = (g?.items || []).filter((w) => w.kind !== 'sentence');
-  if (!items.length) return toast(`这组都是整句；${what}只拼单词和词组`);
+  if (!items.length) { toast(`${g?.picked ? '选的' : '这组'}都是整句；${what}只拼单词和词组`); return false; }
   const name = nickOf(prompt(battle ? '你的名字（房间里的人会看到）' : '你的名字（朋友会在排行榜上看到）', lsGet('chuanting.nick', '')));
-  if (!name) return;
+  if (!name) return false;
   lsSet('chuanting.nick', name);
-  const words = items.slice(0, 100).map((w) => ({ key: w.key, kind: w.kind, meaning: shortMeaning(w.translation) }));
+  const words = items.slice(0, 100).map((w) => ({ key: w.key, kind: w.kind, meaning: shortMeaning(w.translation), phonetic: w.phonetic || '' }));
   loading(true, battle ? '正在开房间…' : '正在发起挑战…');
   try {
     const r = await roomApi('/api/challenges', { kind, token: roomId(), name, title: g.label, words }, { retry: false });
-    if (items.length > 100) toast(`一个${what}最多 100 个词，用了这组的前 100 个`, 5000);
+    if (items.length > 100) toast(`一个${what}最多 100 个词，用了${g?.picked ? '选的' : '这组的'}前 100 个`, 5000);
     if (battle) openBattle(r.code, r, { name });
     else await openChallenge(r.code);
+    return true;
   } catch (e) {
     toast(e.message, 5000);
+    return false;
   } finally {
     loading(false);
   }
@@ -262,7 +265,7 @@ async function startChallenge() {
 function wordCards(words) {
   return words.map((w) => ({
     key: w.key, kind: w.kind, drill: 'word', answer: [w.key], segments: [], sentence: '', translation: w.meaning || '',
-    meaning: w.meaning || '', phonetic: '', levelName: '', isNew: false, ctxId: null, hint: '', note: '', source: 'word',
+    meaning: w.meaning || '', phonetic: w.phonetic || '', levelName: '', isNew: false, ctxId: null, hint: '', note: '', source: 'word',
     spoken_key: w.key.split(' ').map((x) => SPOKEN_PH[x] || x).join(' '),
   }));
 }
