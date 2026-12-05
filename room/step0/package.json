@@ -3,9 +3,10 @@
   "private": true,
   "description": "川听联机第 0 步：国内连通性测速（Cloudflare Worker + Durable Object）",
   "scripts": {
-    "prepare-assets": "mkdir -p public/dict && cp ../../mobile/dict/*.json.gz public/dict/",
+    "prepare-assets": "mkdir -p public/dict eo/dict && cp ../../mobile/dict/*.json.gz public/dict/ && cp ../../mobile/dict/*.json.gz eo/dict/",
     "dev": "npm run prepare-assets && wrangler dev",
-    "deploy": "npm run prepare-assets && wrangler deploy"
+    "deploy": "npm run prepare-assets && wrangler deploy",
+    "deploy:eo": "npm run prepare-assets && edgeone makers deploy ./eo -n chuanting-step0"
   },
   "devDependencies": {
     "wrangler": "^4.171.0"

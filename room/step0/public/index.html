@@ -44,7 +44,7 @@
 <body>
 <main>
   <h1>川听联机测速</h1>
-  <p class="lead">帮忙测一下你的网络连这台服务器顺不顺，大约 <b>3 分钟</b>。测的时候请让这个页面一直在前台：别锁屏，也别切到别的 App。</p>
+  <p class="lead">帮忙测一下你的网络连这台服务器顺不顺，大约 <b>4 分钟</b>。测的时候请让这个页面一直在前台：别锁屏，也别切到别的 App。</p>
 
   <section id="setup">
     <div class="card">
@@ -68,8 +68,8 @@
     <div class="card">
       <ul class="steps">
         <li id="s-page"><span>1. 打开网页的速度</span><span class="st">等待</span></li>
-        <li id="s-http"><span>2. 来回 10 次的响应时间</span><span class="st">等待</span></li>
-        <li id="s-dict"><span>3. 下载 3MB 词典</span><span class="st">等待</span></li>
+        <li id="s-http"><span>2. 来回 10 次的响应时间（两个服务器）</span><span class="st">等待</span></li>
+        <li id="s-dict"><span>3. 下载 3MB 词典（两个服务器各一次）</span><span class="st">等待</span></li>
         <li id="s-ws"><span>4. 联机连接保持 3 分钟</span><span class="st">等待</span></li>
       </ul>
       <div class="bar"><i id="bar"></i></div>
@@ -93,7 +93,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const r0 = (x) => (x == null || !isFinite(x) ? null : Math.round(x));
 const median = (a) => { if (!a.length) return null; const s = [...a].sort((x, y) => x - y); return s[Math.floor(s.length / 2)]; };
 const pct = (a, p) => { if (!a.length) return null; const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(s.length * p))]; };
-const WS_MS = 180000;
+const sec = (ms) => (ms / 1000).toFixed(1);
+// 第二个服务器：腾讯 EdgeOne（全球可用区，不含中国大陆）上放了同一份词典
+const EO = 'https://eo.chuanstudio.cn';
+const WS_MS = 180000;     // 联机测 3 分钟
+const PING_EVERY = 3000;  // 每 3 秒发一次
 const pick = { carrier: '', net: '' };
 let hidden = 0;
 document.addEventListener('visibilitychange', () => { if (document.hidden) hidden++; });
@@ -106,7 +110,7 @@ for (const id of ['carrier', 'net']) {
     for (const x of $('#' + id).children) x.classList.toggle('on', x === b);
     const ready = pick.carrier && pick.net;
     $('#start').disabled = !ready;
-    $('#start').textContent = ready ? '开始测速（约 3 分钟）' : '先选上面两项';
+    $('#start').textContent = ready ? '开始测速（约 4 分钟）' : '先选上面两项';
   });
 }
 
@@ -129,30 +133,33 @@ function pageLoad() {
   };
 }
 
-// 2. 普通请求来回 10 次
-async function httpPing(n = 10) {
+// 2. 普通请求来回 10 次。Cloudflare 问 /ping；EdgeOne 取一个很小的文件
+async function httpPing(which, n = 10) {
   const t = [];
-  let colo = null, fail = 0;
+  let colo = null, fail = 0, error = null;
   for (let i = 0; i < n; i++) {
     const s = performance.now();
     try {
-      const r = await fetch(`/ping?i=${i}&r=${Math.random()}`, { cache: 'no-store' });
-      colo = (await r.json()).colo;
+      const r = await fetch(which === 'cf' ? `/ping?i=${i}&r=${Math.random()}` : `${EO}/ping.txt?i=${i}&r=${Math.random()}`, { cache: 'no-store' });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      if (which === 'cf') colo = (await r.json()).colo; else await r.text();
       t.push(performance.now() - s);
-    } catch { fail++; }
-    step('http', `${i + 1}/${n}`, true);
+    } catch (e) { fail++; error = String(e.message || e); }
+    step('http', `${which === 'cf' ? 'Cloudflare' : 'EdgeOne'} ${i + 1}/${n}`, true);
     await sleep(200);
   }
-  return { min: r0(Math.min(...t)), median: r0(median(t)), max: r0(Math.max(...t)), fail, colo };
+  return { min: r0(Math.min(...t)), median: r0(median(t)), max: r0(Math.max(...t)), fail, colo, error: fail === n ? error : null };
 }
 
 // 3. 和川听网页版一样，同时下载三个词典文件
-async function dictDownload() {
+async function dictDownload(which) {
+  const base = which === 'cf' ? '' : `${EO}/`;
+  const label = which === 'cf' ? 'Cloudflare' : 'EdgeOne';
   const s = performance.now();
-  const tick = setInterval(() => step('dict', `${((performance.now() - s) / 1000).toFixed(0)} 秒…`, true), 500);
+  const tick = setInterval(() => step('dict', `${label} ${((performance.now() - s) / 1000).toFixed(0)} 秒…`, true), 500);
   try {
     const sizes = await Promise.all(['words', 'forms', 'phrases'].map(async (f) => {
-      const r = await fetch(`dict/${f}.json.gz?r=${Math.random()}`, { cache: 'no-store' });
+      const r = await fetch(`${base}dict/${f}.json.gz?r=${Math.random()}`, { cache: 'no-store' });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       return (await r.arrayBuffer()).byteLength;
     }));
@@ -165,78 +172,112 @@ async function dictDownload() {
   }
 }
 
-// 4. 联机连接：连上以后每 5 秒 ping 一次，测 3 分钟；断了就重连并记下来
-async function wsTest(onTick) {
-  const res = { connects: 0, failedConnects: 0, connectMs: [], rtt: [], drops: [], lost: 0, doColo: null };
-  const start = performance.now(), end = start + WS_MS;
-  const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`;
-  let ws = null, pending = null, finished = false;
-  const open = () => new Promise((resolve) => {
-    const s = performance.now();
-    const w = new WebSocket(url);
-    let opened = false;
-    const to = setTimeout(() => { if (!opened) { w.close(); resolve(null); } }, 10000);
-    w.onopen = () => { opened = true; clearTimeout(to); res.connects++; res.connectMs.push(r0(performance.now() - s)); resolve(w); };
-    w.onerror = () => { if (!opened) { clearTimeout(to); resolve(null); } };
-    w.onmessage = (e) => {
-      if (e.data === 'pong') { if (pending != null) { res.rtt.push(performance.now() - pending); pending = null; } return; }
-      try { const j = JSON.parse(e.data); if (j.doColo) res.doColo = j.doColo; } catch { /* 不是 JSON */ }
-    };
-    w.onclose = (e) => {
-      if (opened && !finished) res.drops.push({ at: r0((performance.now() - start) / 1000), code: e.code });
-      if (ws === w) ws = null;
-    };
-  });
-  while (performance.now() < end) {
-    if (!ws) {
-      ws = await open();
-      if (!ws) { res.failedConnects++; await sleep(2000); continue; }
-      if (!res.doColo) ws.send('info');
-    }
-    if (pending != null) res.lost++; // 上一个 ping 5 秒都没回
-    pending = performance.now();
-    try { ws.send('ping'); } catch { /* 刚断，下一轮重连 */ }
-    for (let i = 0; i < 5 && performance.now() < end; i++) {
-      onTick((performance.now() - start) / WS_MS, Math.ceil((end - performance.now()) / 1000), res);
-      await sleep(1000);
+// 4. 联机：同时开两条连接，每 3 秒各发一个带编号的 "p:编号"，对方原样回传。
+//    edge 只到离你最近的 Cloudflare 入口机房；room 再从入口走到房间所在的机房（Durable Object）。
+//    两条对比，就知道慢在“你到入口”还是“入口到房间”。断了就重连，记下来。
+class Probe {
+  constructor(path) {
+    this.url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${path}`;
+    this.samples = [];   // [第几秒, 往返毫秒]
+    this.waiting = new Map();
+    this.sent = 0; this.connects = 0; this.failedConnects = 0; this.connectMs = []; this.drops = [];
+    this.colo = null; this.ws = null; this.done = false;
+  }
+  open(start) {
+    return new Promise((resolve) => {
+      const s = performance.now();
+      const w = new WebSocket(this.url);
+      let opened = false;
+      const to = setTimeout(() => { if (!opened) { w.close(); resolve(false); } }, 10000);
+      w.onopen = () => { opened = true; clearTimeout(to); this.connects++; this.connectMs.push(r0(performance.now() - s)); this.ws = w; resolve(true); };
+      w.onerror = () => { if (!opened) { clearTimeout(to); resolve(false); } };
+      w.onmessage = (e) => {
+        const d = String(e.data);
+        if (d.startsWith('p:')) {
+          const t0 = this.waiting.get(d);
+          if (t0 != null) { this.waiting.delete(d); this.samples.push([+((t0 - start) / 1000).toFixed(1), r0(performance.now() - t0)]); }
+          return;
+        }
+        try { const j = JSON.parse(d); this.colo = j.edgeColo || j.doColo || this.colo; } catch { /* 不是 JSON */ }
+      };
+      w.onclose = (e) => {
+        if (opened && !this.done) this.drops.push({ at: r0((performance.now() - start) / 1000), code: e.code });
+        if (this.ws === w) this.ws = null;
+      };
+    });
+  }
+  async run(start, end) {
+    let n = 0;
+    while (performance.now() < end) {
+      if (!this.ws) {
+        if (!(await this.open(start))) { this.failedConnects++; await sleep(2000); continue; }
+        if (this.url.endsWith('/ws')) this.ws.send('info');
+      }
+      const id = `p:${++n}`;
+      try { this.ws.send(id); this.waiting.set(id, performance.now()); this.sent++; } catch { /* 刚断，下一轮重连 */ }
+      await sleep(PING_EVERY);
     }
   }
-  finished = true;
-  if (ws) ws.close(1000, 'done');
-  const rtt = res.rtt;
-  return { connects: res.connects, failedConnects: res.failedConnects, connectMs: median(res.connectMs),
-    rttMedian: r0(median(rtt)), rttP90: r0(pct(rtt, 0.9)), rttMax: r0(Math.max(...rtt)), pings: rtt.length,
-    lost: res.lost, drops: res.drops, doColo: res.doColo };
+  last() { return this.samples.length ? this.samples[this.samples.length - 1][1] : null; }
+  summary() {
+    const rtt = this.samples.map((x) => x[1]);
+    return { colo: this.colo, connects: this.connects, failedConnects: this.failedConnects, connectMs: median(this.connectMs),
+      sent: this.sent, got: rtt.length, lost: this.waiting.size, rttMedian: r0(median(rtt)), rttP90: r0(pct(rtt, 0.9)),
+      rttMax: r0(Math.max(...rtt)), slow: rtt.filter((x) => x > 1000).length, drops: this.drops, samples: this.samples };
+  }
 }
 
-// 好 / 一般 / 慢
+async function wsTest(onTick) {
+  const edge = new Probe('/ws-edge'), room = new Probe('/ws');
+  const start = performance.now(), end = start + WS_MS;
+  const timer = setInterval(() => onTick((performance.now() - start) / WS_MS, Math.max(0, Math.ceil((end - performance.now()) / 1000)), edge, room), 1000);
+  await Promise.all([edge.run(start, end), room.run(start, end)]);
+  await sleep(3000); // 等最后几个回来
+  clearInterval(timer);
+  for (const p of [edge, room]) { p.done = true; p.ws?.close(1000, 'done'); }
+  return { edge: edge.summary(), room: room.summary() };
+}
+
+// 好 / 一般 / 差
 const grade = (v, good, ok) => (v == null ? 'bad' : v <= good ? 'good' : v <= ok ? 'ok' : 'bad');
 const TAG = { good: '好', ok: '一般', bad: '差' };
+const wsGrade = (w) => (w.got === 0 ? 'bad' : (w.drops.length || w.lost > 1) ? (w.drops.length <= 1 && w.lost <= 3 && w.rttMedian <= 600 ? 'ok' : 'bad') : grade(w.rttMedian, 250, 600));
 
 function render(r) {
   const rows = [];
-  const add = (name, value, g) => rows.push(`<tr><td>${name}</td><td class="v">${value}<span class="tag ${g}">${TAG[g]}</span></td></tr>`);
+  const add = (name, value, g) => rows.push(`<tr><td>${name}</td><td class="v">${value}${g ? `<span class="tag ${g}">${TAG[g]}</span>` : ''}</td></tr>`);
   add('打开网页（首字节）', r.page.ttfb != null ? `${r.page.ttfb} 毫秒` : '—', grade(r.page.ttfb, 800, 2000));
-  add('来回一次（中位数）', r.http.median != null ? `${r.http.median} 毫秒` : '失败', r.http.fail > 3 ? 'bad' : grade(r.http.median, 250, 600));
-  add('下载 3MB 词典', r.dict.error ? `失败（${r.dict.error}）` : `${(r.dict.ms / 1000).toFixed(1)} 秒`, r.dict.error ? 'bad' : grade(r.dict.ms, 6000, 20000));
-  const w = r.ws;
-  const wsGrade = w.connects === 0 ? 'bad' : (w.drops.length === 0 && w.failedConnects === 0) ? grade(w.rttMedian, 250, 600)
-    : (w.drops.length <= 1 && w.rttMedian != null && w.rttMedian <= 600) ? 'ok' : 'bad';
-  add('联机延迟（中位数）', w.rttMedian != null ? `${w.rttMedian} 毫秒` : '连不上', wsGrade);
-  add('3 分钟里断线', `${w.drops.length} 次`, w.drops.length === 0 && w.failedConnects === 0 ? 'good' : w.drops.length <= 1 ? 'ok' : 'bad');
+  for (const [k, name] of [['cf', 'Cloudflare'], ['eo', 'EdgeOne']]) {
+    const h = r.http[k];
+    add(`来回一次 · ${name}`, h.error ? '没测成' : `${h.median} 毫秒`, h.error ? null : h.fail > 3 ? 'bad' : grade(h.median, 250, 600));
+  }
+  for (const [k, name] of [['cf', 'Cloudflare'], ['eo', 'EdgeOne']]) {
+    const d = r.dict[k];
+    add(`下载词典 · ${name}`, d.error ? '没测成' : `${sec(d.ms)} 秒`, d.error ? null : grade(d.ms, 6000, 20000));
+  }
+  for (const [k, name] of [['edge', '到入口机房'], ['room', '到房间机房']]) {
+    const w = r.ws[k];
+    add(`联机延迟 · ${name}`, w.got ? `${w.rttMedian} 毫秒${w.lost ? `，${w.lost} 次没回` : ''}` : '连不上', wsGrade(w));
+  }
+  const drops = r.ws.edge.drops.length + r.ws.room.drops.length;
+  add('3 分钟里断线', `${drops} 次`, drops === 0 ? 'good' : drops <= 2 ? 'ok' : 'bad');
   $('#table').innerHTML = rows.join('');
   const all = [...$('#table').querySelectorAll('.tag')].map((x) => x.className);
   $('#verdict').textContent = all.some((c) => c.includes('bad')) ? '测完了：有几项比较差，结果已经记下来，谢谢！'
     : all.some((c) => c.includes('ok')) ? '测完了：整体能用，有几项一般。谢谢！' : '测完了：都很顺畅，谢谢！';
-  if (r.hidden) $('#verdict').insertAdjacentHTML('afterend', `<p class="small warn">测的时候页面被切走过 ${r.hidden} 次，断线可能是这个原因。</p>`);
+  $('#hidden-warn')?.remove();
+  if (r.hidden) $('#verdict').insertAdjacentHTML('afterend', `<p class="small warn" id="hidden-warn">测的时候页面被切走过 ${r.hidden} 次，断线和变慢可能是这个原因。</p>`);
 }
 
 function text(r) {
-  const w = r.ws;
+  const h = r.http, d = r.dict, e = r.ws.edge, m = r.ws.room;
+  const dl = (x) => (x.error ? `没测成（${x.error}）` : `${sec(x.ms)} 秒（${x.mbps} Mbps）`);
   return [`川听联机测速 ${new Date().toLocaleString('zh-CN')}`, `网络：${r.carrier} ${r.net}${r.name ? '（' + r.name + '）' : ''}`,
-    `打开网页：首字节 ${r.page.ttfb} 毫秒，${r.page.proto}`, `来回一次：中位数 ${r.http.median} 毫秒（最快 ${r.http.min}，最慢 ${r.http.max}，失败 ${r.http.fail}），入口 ${r.http.colo}`,
-    r.dict.error ? `词典：失败 ${r.dict.error}` : `词典：${r.dict.mb}MB 用了 ${(r.dict.ms / 1000).toFixed(1)} 秒（${r.dict.mbps} Mbps）`,
-    `联机：延迟中位数 ${w.rttMedian} 毫秒，90% 在 ${w.rttP90} 毫秒以内，断线 ${w.drops.length} 次，连接失败 ${w.failedConnects} 次，房间机房 ${w.doColo}`,
+    `打开网页：首字节 ${r.page.ttfb} 毫秒，${r.page.proto}`,
+    `来回一次：Cloudflare ${h.cf.median} 毫秒（入口 ${h.cf.colo}），EdgeOne ${h.eo.error ? '没测成' : h.eo.median + ' 毫秒'}`,
+    `下载词典：Cloudflare ${dl(d.cf)}，EdgeOne ${dl(d.eo)}`,
+    `联机到入口（${e.colo}）：中位 ${e.rttMedian} 毫秒，90% 在 ${e.rttP90} 以内，${e.lost} 次没回，断线 ${e.drops.length} 次`,
+    `联机到房间（${m.colo}）：中位 ${m.rttMedian} 毫秒，90% 在 ${m.rttP90} 以内，${m.lost} 次没回，断线 ${m.drops.length} 次`,
     `页面被切走 ${r.hidden} 次`].join('\n');
 }
 
@@ -246,24 +287,26 @@ async function run() {
   for (const s of ['page', 'http', 'dict', 'ws']) step(s, '等待');
   $('#bar').style.width = '0';
   hidden = 0;
-  const r = { v: 1, carrier: pick.carrier, net: pick.net, name: $('#name').value.trim().slice(0, 16), ua: navigator.userAgent,
+  const r = { v: 2, carrier: pick.carrier, net: pick.net, name: $('#name').value.trim().slice(0, 16), ua: navigator.userAgent,
     effectiveType: navigator.connection?.effectiveType || null };
   r.page = pageLoad();
   step('page', r.page.ttfb != null ? `${r.page.ttfb} 毫秒` : '—');
-  step('http', '测试中', true);
-  r.http = await httpPing();
-  step('http', r.http.median != null ? `${r.http.median} 毫秒` : '失败');
-  step('dict', '下载中', true);
-  r.dict = await dictDownload();
-  step('dict', r.dict.error ? '失败' : `${(r.dict.ms / 1000).toFixed(1)} 秒`);
+  r.http = { cf: await httpPing('cf'), eo: await httpPing('eo') };
+  step('http', `${r.http.cf.median ?? '失败'} / ${r.http.eo.median ?? '失败'} 毫秒`);
+  // 两个服务器轮流先下，免得总是后下的那个沾光
+  r.dictOrder = Math.random() < 0.5 ? ['cf', 'eo'] : ['eo', 'cf'];
+  r.dict = {};
+  for (const k of r.dictOrder) r.dict[k] = await dictDownload(k);
+  step('dict', `${r.dict.cf.error ? '失败' : sec(r.dict.cf.ms)} / ${r.dict.eo.error ? '失败' : sec(r.dict.eo.ms)} 秒`);
   step('ws', '连接中', true);
-  r.ws = await wsTest((p, left, s) => {
+  r.ws = await wsTest((p, left, edge, room) => {
     $('#bar').style.width = `${Math.min(100, p * 100).toFixed(1)}%`;
-    const lastRtt = s.rtt.length ? Math.round(s.rtt[s.rtt.length - 1]) : null;
-    step('ws', `还剩 ${left} 秒${lastRtt != null ? ` · ${lastRtt} 毫秒` : ''}`, true);
-    $('#hint').textContent = s.drops.length ? `已断线 ${s.drops.length} 次（会自动重连）。别锁屏、别切走。` : '测的时候别锁屏、别切走。';
+    const ms = (x) => (x == null ? '—' : `${x}`);
+    step('ws', `还剩 ${left} 秒 · ${ms(edge.last())} / ${ms(room.last())} 毫秒`, true);
+    const drops = edge.drops.length + room.drops.length;
+    $('#hint').textContent = drops ? `已断线 ${drops} 次（会自动重连）。别锁屏、别切走。` : '测的时候别锁屏、别切走。';
   });
-  step('ws', `断线 ${r.ws.drops.length} 次`);
+  step('ws', `断线 ${r.ws.edge.drops.length + r.ws.room.drops.length} 次`);
   $('#bar').style.width = '100%';
   r.hidden = hidden;
   last = r;
