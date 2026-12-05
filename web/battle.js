@@ -1,0 +1,409 @@
+// 实时对战（V3，方案第二版 5.2、5.3 节）：一个房间最多 8 人，房主点开始后倒计时 3.5 秒，大家同时听同一组词拼写，
+// 拼的时候看得到彼此的进度；全员拼完、或者第一个人拼完 60 秒后统一公布名次。
+// 状态和计时以服务器为准（room/src/battle.js），这里管连接、画面，以及每拼完一个词就报上去。
+// 和 room.js 一样是普通 <script>，排在它后面，共用 app.js 和 room.js 的全局（P、showCard、wordCards、roomId、clock…）。
+// 连接：WebSocket 连 ROOM_BASE 的 /api/challenges/:code/ws。连上先对时（发 3 次，取往返最快的一次估算时钟差），
+// 之后每 25 秒发一次 "ping"（服务器自动回 "pong"，不用唤醒房间）；一分钟没有任何回音就当断了。
+// 断了按 1、2、4、8 秒重连；还没被服务器确认的成绩留在 outbox 里，连上后重发（服务器按顺序收，重复的不会多算）。
+'use strict';
+
+const BT = {};
+const BT_PING = 25000, BT_DEAD = 60000, BT_GIVE_UP = 5;
+// 关闭代码（和 room/src/room.js 一致）：4000 在别的页面打开了；4003 进不去；4004 房间没了
+const BT_CLOSE = { replaced: 4000, refused: 4003, gone: 4004 };
+
+function battleReset() {
+  BT.closing = true;
+  clearTimeout(BT.retryTimer);
+  clearInterval(BT.ticker);
+  battleDrop();
+  Object.assign(BT, {
+    code: null, info: null, name: '', ws: null, st: null, words: null,
+    skew: 0, rtt: Infinity, synced: false, outbox: [], quit: false,
+    tries: 0, opened: false, lastMsgAt: 0, pingTimer: 0, retryTimer: 0, ticker: 0,
+    fatal: null, canRetry: false, notice: '', running: false, done: false, marks: null, wrong: null, added: false, prefetched: false,
+    closing: false,
+  });
+}
+battleReset();
+
+const serverNow = () => Date.now() + BT.skew;
+const battleUrl = () => `${ROOM_BASE.replace(/^http/, 'ws')}/api/challenges/${BT.code}/ws?token=${roomId()}&name=${encodeURIComponent(BT.name)}`;
+
+function showBattleView() {
+  for (const id of ['practice-home', 'practice-run', 'practice-done', 'practice-challenge']) $('#' + id).hidden = true;
+  $('#practice-battle').hidden = false;
+  document.body.classList.remove('is-focus', 'is-word', 'is-challenge', 'is-battle');
+  if (!$('#practice').classList.contains('active')) showTab('practice');
+  history.replaceState(null, '', `${location.pathname}?room=${BT.code}#practice`);
+}
+
+/**
+ * 打开一个对战房间。info 是查询接口（或开房间接口）的结果。
+ * 刚开的房间（auto.name）和已经在房间里的人（刷新了页面）直接连上；其他人先填名字再进。
+ */
+function openBattle(code, info, auto = {}) {
+  battleReset();
+  BT.code = code;
+  BT.info = info;
+  showBattleView();
+  $('#bt-name').value = '';
+  if (auto.name || info.joined) {
+    BT.name = auto.name || lsGet('chuanting.nick', '') || '匿名'; // 已经在房间里的人，服务器沿用原来的名字
+    battleConnect();
+  }
+  BT.ticker = setInterval(battleTick, 200);
+  renderBattle();
+}
+
+function battleJoin() {
+  const name = nickOf($('#bt-name').value);
+  if (!name) { toast('先写个名字，房间里的人要看到'); $('#bt-name').focus(); return; }
+  lsSet('chuanting.nick', name);
+  BT.name = name;
+  battleConnect();
+  renderBattle();
+}
+
+// ---------- 连接 ----------
+function battleConnect() {
+  clearTimeout(BT.retryTimer);
+  battleDrop();
+  BT.fatal = null;
+  let ws;
+  try { ws = new WebSocket(battleUrl()); } catch { battleRetry(); return; }
+  BT.ws = ws;
+  ws.onopen = () => {
+    if (BT.ws !== ws) return;
+    Object.assign(BT, { opened: true, tries: 0, notice: '', lastMsgAt: Date.now(), rtt: Infinity });
+    for (let k = 0; k < 3; k++) setTimeout(() => battleSend({ t: 'sync', c: Date.now() }), k * 300);
+    for (const m of BT.outbox) battleSend(m);
+    if (BT.quit) battleSend({ t: 'quit' });
+    clearInterval(BT.pingTimer);
+    BT.pingTimer = setInterval(battlePing, BT_PING);
+    renderBattle();
+    renderRace();
+  };
+  ws.onmessage = (e) => { if (BT.ws === ws) battleMessage(e.data); };
+  ws.onclose = (e) => { if (BT.ws === ws) battleClosed(e.code); };
+  ws.onerror = () => {}; // 后面一定跟着 onclose
+}
+
+/** 丢掉当前连接（不触发重连） */
+function battleDrop() {
+  const ws = BT.ws;
+  BT.ws = null;
+  clearInterval(BT.pingTimer);
+  if (!ws) return;
+  ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null;
+  try { ws.close(); } catch { /* 已经断了 */ }
+}
+
+function battleSend(msg) {
+  const ws = BT.ws;
+  if (!ws || ws.readyState !== 1) return false;
+  try { ws.send(JSON.stringify(msg)); return true; } catch { return false; }
+}
+
+function battlePing() {
+  if (!BT.ws) return;
+  // 手机切到后台、换网络时连接常常“假活着”：一分钟没有任何回音就当断了，重新连
+  if (Date.now() - BT.lastMsgAt > BT_DEAD) { battleDrop(); battleRetry(); return; }
+  try { BT.ws.send('ping'); } catch { /* 等 onclose */ }
+}
+
+function battleRetry() {
+  BT.tries++;
+  if (!BT.opened && BT.tries >= BT_GIVE_UP) {
+    Object.assign(BT, { fatal: '连不上联机服务器，请检查网络后再试', canRetry: true, notice: '' });
+  } else {
+    BT.notice = BT.opened ? '连接断了，正在重连…' : '正在连接…';
+    clearTimeout(BT.retryTimer);
+    BT.retryTimer = setTimeout(battleConnect, Math.min(8000, 1000 * 2 ** (BT.tries - 1)));
+  }
+  renderBattle();
+  renderRace();
+}
+
+function battleClosed(code) {
+  BT.ws = null;
+  clearInterval(BT.pingTimer);
+  if (BT.closing) return;
+  if (code === BT_CLOSE.replaced) Object.assign(BT, { fatal: '你在别的页面打开了这个房间，这里先断开了。', canRetry: true });
+  else if (code === BT_CLOSE.refused || code === BT_CLOSE.gone) {
+    Object.assign(BT, { fatal: BT.fatal || (code === BT_CLOSE.gone ? '这个房间不存在，或者已经过期了' : '进不了这个房间'), canRetry: false });
+  } else if (BT.st?.state === 'finished' && !BT.running) {
+    return; // 已经出了名次，不用再连
+  } else {
+    battleRetry();
+    return;
+  }
+  BT.notice = '';
+  if (BT.running) battleRunEnd('closed');
+  else renderBattle();
+}
+
+function battleMessage(raw) {
+  BT.lastMsgAt = Date.now();
+  if (raw === 'pong') return;
+  let m;
+  try { m = JSON.parse(raw); } catch { return; }
+  if (m.t === 'sync') {
+    // 服务器收到时大约是往返的一半：时钟差 = 服务器时间 + 往返/2 − 本地现在
+    const now = Date.now(), rtt = now - m.c;
+    if (rtt >= 0 && rtt <= BT.rtt) {
+      Object.assign(BT, { rtt, skew: m.s + rtt / 2 - now, synced: true });
+      if (P.challenge?.battle) P.challenge.skew = BT.skew;
+    }
+  } else if (m.t === 'words') {
+    BT.words = m.words;
+  } else if (m.t === 'error') {
+    if (m.fatal) { Object.assign(BT, { fatal: m.error, canRetry: false }); renderBattle(); } else toast(m.error, 4000);
+  } else if (m.t === 'state') {
+    battleState(m);
+  }
+}
+
+function battleState(st) {
+  const prev = BT.st;
+  if (!BT.synced) BT.skew = st.now - Date.now(); // 还没对上时钟时，先用状态里的服务器时间粗估
+  BT.st = st;
+  if (st.me) BT.outbox = BT.outbox.filter((m) => m.i >= st.me.idx); // 服务器已经算上的不用再发
+  if (st.state === 'lobby' && prev?.me && !prev.me.host && st.me?.host) toast('原来的房主掉线了，现在你是房主', 5000);
+  if (st.state === 'countdown' && BT.words && !BT.prefetched) {
+    BT.prefetched = true; // 倒计时的 3.5 秒里先把前 3 个词的读音下载好
+    wordCards(BT.words).slice(0, 3).forEach((c) => Audio_.prefetch(c));
+  }
+  // 自己拼完最后一个、大家都拼完了，服务器马上公布名次（可能比自己按“下一个”还快）：这不算“时间到”
+  if (st.state === 'finished' && BT.running) { battleRunEnd(P.challenge?.marks.length >= BT.words.length ? 'done' : 'ended'); return; }
+  battleTick();
+  if (BT.running) renderRace(); else renderBattle();
+}
+
+/** 每 200 毫秒：倒计时、到点起跑、宽限期还剩几秒 */
+function battleTick() {
+  const st = BT.st;
+  if (!st || !BT.code) return;
+  const now = serverNow();
+  if (st.state === 'countdown' || st.state === 'playing') {
+    // 按换算后的本地时间起跑，各端差不多同时开始；服务器从开赛前 1 秒起就收成绩
+    if (now >= st.startAt && !BT.running && !BT.done && st.me && !st.me.finished && BT.words) { beginBattleRun(); return; }
+    const big = $('#bt-big');
+    if (big && st.state === 'countdown') big.textContent = String(Math.max(1, Math.min(3, Math.ceil((st.startAt - now) / 1000)))); // 3.5 秒从 3 数起
+  }
+  if (st.graceEndAt && st.state !== 'finished') {
+    const s = Math.max(0, Math.ceil((st.graceEndAt - now) / 1000));
+    if (BT.running && !BT.notice) $('#race-note').textContent = `有人拼完了，还剩 ${s} 秒`;
+    const w = $('#bt-wait');
+    if (w && !BT.running) w.textContent = `等其他人拼完，最多再等 ${s} 秒`;
+  }
+}
+
+// ---------- 比赛 ----------
+function beginBattleRun() {
+  const st = BT.st, me = st?.me;
+  if (!me || !BT.words || BT.running) return;
+  if (me.finished || me.idx >= BT.words.length) { BT.done = true; renderBattle(); return; }
+  const cards = wordCards(BT.words);
+  P.token++;
+  Object.assign(P, {
+    cards, i: me.idx, cur: null, keys: cards.map((c) => c.key), offset: cards.length, total: cards.length,
+    results: cards.slice(0, me.idx).map((c, i) => ({ key: c.key, correct: !!me.marks[i]?.ok, grade: me.marks[i]?.ok ? 3 : 1, due: null })),
+    skipped: [], mode: 'cloze', drill: 'word', busy: false,
+    // 刷新页面接着拼时，标记和按键数从服务器拿回来
+    challenge: { battle: true, code: BT.code, words: BT.words, startedAt: st.startAt, skew: BT.skew, marks: me.marks.slice(),
+      keyOk: me.keys?.ok || 0, keyTotal: me.keys?.total || 0 },
+  });
+  BT.running = true;
+  if (!$('#practice').classList.contains('active')) showTab('practice');
+  for (const id of ['practice-battle', 'practice-home', 'practice-done', 'practice-challenge']) $('#' + id).hidden = true;
+  $('#practice-run').hidden = false;
+  document.body.classList.add('is-focus', 'is-word', 'is-challenge', 'is-battle');
+  renderRace();
+  showCard();
+  clearInterval(CH.timer);
+  CH.timer = setInterval(() => { if (P.challenge && !$('#practice-run').hidden) $('#count').textContent = challengeCount(); }, 200);
+}
+
+/** room.js 的 challengeRecord() 每拼完一个词调这个：先放进 outbox，连着就马上发 */
+function battleWord(i, mark) {
+  const ch = P.challenge;
+  const msg = { t: 'word', i, ok: mark.ok, skipped: mark.skipped, mistakes: mark.mistakes, keys: { ok: ch.keyOk, total: ch.keyTotal } };
+  BT.outbox = BT.outbox.filter((m) => m.i !== i).concat(msg);
+  battleSend(msg);
+  renderRace();
+}
+
+function battleQuit() {
+  if (!confirm('现在退出就按目前的进度算，没拼到的词算没拼出来。确定吗？')) { TypeInput.focus(); return; }
+  BT.quit = true;
+  battleSend({ t: 'quit' });
+  battleRunEnd('quit');
+}
+
+/** 拼完了（done）、中途退出（quit）、服务器宣布结束（ended）、连接被关（closed）：回到房间页面 */
+function battleRunEnd(reason) {
+  if (P.challenge?.battle) BT.marks = P.challenge.marks; // 最后几个可能还没被服务器确认，等人的页面先用本地的
+  clearInterval(CH.timer);
+  Audio_.stop();
+  TypeInput.blur();
+  BT.running = false;
+  BT.done = true;
+  P.token++;
+  P.challenge = null;
+  P.cur = null;
+  if (reason === 'ended') toast('时间到，按拼到的进度算', 4000);
+  showBattleView();
+  renderBattle();
+}
+
+// ---------- 画面 ----------
+function renderRace() {
+  const st = BT.st;
+  if (!st || !BT.running) return;
+  $('#race-list').innerHTML = st.players.map((p) => {
+    const idx = p.me ? Math.max(p.idx, P.challenge?.marks.length || 0) : p.idx; // 自己的进度用本地的，不等服务器
+    const cls = `${p.me ? ' is-me' : ''}${p.finished ? ' is-done' : ''}${p.online ? '' : ' is-off'}`;
+    return `<div class="race__p${cls}"><span class="race__n">${p.me ? '我' : esc(p.name)}</span>`
+      + `<span class="race__bar" aria-hidden="true"><i style="width:${Math.min(100, (idx / st.count) * 100)}%"></i></span>`
+      + `<span class="race__c mono">${p.left ? '退出' : idx}</span></div>`;
+  }).join('');
+  $('#race-note').hidden = !BT.notice && !st.graceEndAt;
+  if (BT.notice) $('#race-note').textContent = `${BT.notice}拼的进度不会丢`;
+  else battleTick();
+}
+
+function battleMine(st, me) {
+  if (BT.fatal) return '';
+  if (!st) {
+    if (BT.name) return '<p>正在进房间…</p>';
+    const s = BT.info?.state;
+    return s && s !== 'lobby' ? `<p>${s === 'finished' ? '这一局已经结束了' : '对战已经开始了，等下一局吧'}。可以回到川听，自己开一个房间。</p>` : '';
+  }
+  if (!me) return '<p>你已经不在这个房间里了。</p>';
+  if (st.state === 'countdown') return '<div class="bt-big mono" id="bt-big"></div><p class="bt-center muted">准备好，听到读音就开始拼</p>';
+  if (st.state === 'playing') {
+    if (!BT.done && !me.finished) return '<p>正在进入比赛…</p>';
+    const row = st.players.find((p) => p.me);
+    const marks = (BT.marks?.length || 0) > me.marks.length ? BT.marks : me.marks;
+    const done = marks.filter((x) => x?.ok).length;
+    const head = BT.quit || row?.left ? '你中途退出了，按退出时的进度算' : `你拼完了，拼出 <b>${done}</b>/${st.count} 个${row?.finished && row.ms != null ? `，用时 <b class="mono">${clock(row.ms)}</b>` : ''}`;
+    return `<p>${head}。</p><p class="muted" id="bt-wait">${st.graceEndAt ? '' : '等其他人拼完…'}</p>`;
+  }
+  if (st.state === 'finished') {
+    const row = st.players.find((p) => p.me);
+    return `<div class="ch-mine__rank"><span class="muted">你的名次</span><b>${me.rank}</b><span class="muted">/ ${st.players.length}</span></div>`
+      + `<div class="ch-mine__stats"><span><b>${row.done}</b>/${st.count} 个拼出来</span>`
+      + `<span>用时 <b class="mono">${row.ms == null ? '—' : clock(row.ms)}</b></span><span>正确率 <b>${Math.round(row.acc * 100)}%</b></span></div>`
+      + (row.left ? '<p class="muted">中途退出，按退出时的进度算。</p>' : row.cut ? '<p class="muted">时间到的时候还没拼完，按拼到的进度算。</p>' : '');
+  }
+  return '';
+}
+
+function battleRow(p, st) {
+  const chips = `${p.host && st.state !== 'finished' ? '<span class="chip chip--plain">房主</span>' : ''}${p.me ? '<span class="chip chip--accent">我</span>' : ''}`;
+  const name = `<span class="ch-row__name"><span class="bt-row__nm">${esc(p.name)}</span>${chips}</span>`;
+  const cls = `row ch-row bt-row${p.me ? ' is-me' : ''}${p.online || st.state === 'finished' ? '' : ' is-off'}`;
+  if (st.state === 'finished') {
+    const flag = p.left ? '退出' : p.cut ? '没拼完' : '';
+    return `<div class="${cls}"><span class="ch-row__rank">${p.rank}</span>${name}<span class="ch-row__done">${p.done}/${st.count}</span>`
+      + `<span class="ch-row__time mono">${p.ms == null ? '—' : clock(p.ms)}</span>`
+      + `<span class="ch-row__acc muted">${flag || `${Math.round(p.acc * 100)}%`}</span></div>`;
+  }
+  if (st.state === 'lobby') {
+    const s = !p.online ? '<span class="muted">掉线了</span>' : p.host ? '' : p.ready ? '<span class="ok">准备好了</span>' : '<span class="muted">还没准备</span>';
+    return `<div class="${cls}">${name}<span class="bt-row__s">${s}</span></div>`;
+  }
+  const s = p.left ? '退出了' : p.finished ? '拼完了' : !p.online ? '掉线了' : `${p.idx}/${st.count}`;
+  return `<div class="${cls} bt-row--race">${name}<span class="race__bar bt-row__bar" aria-hidden="true"><i style="width:${Math.min(100, (p.idx / st.count) * 100)}%"></i></span>`
+    + `<span class="bt-row__s mono">${s}</span></div>`;
+}
+
+function renderBattle() {
+  const st = BT.st, info = st || BT.info;
+  if (!info || !BT.code || $('#practice-battle').hidden) return;
+  const me = st?.me, state = info.state;
+  $('#bt-title').textContent = info.title || '听音拼写对战';
+  $('#bt-sub').textContent = `${info.creator} 开的实时对战 · ${info.count} 个词 · ${st ? st.players.length : info.players}/${info.max} 人`;
+  $('#bt-net').hidden = !BT.fatal && !BT.notice;
+  $('#bt-net-text').textContent = BT.fatal || BT.notice;
+  $('#bt-net').classList.toggle('is-bad', !!BT.fatal);
+  $('#bt-retry').hidden = !BT.fatal || !BT.canRetry;
+  $('#bt-mine').innerHTML = battleMine(st, me);
+  $('#bt-join').hidden = !!BT.name || state !== 'lobby';
+  if (!$('#bt-join').hidden && !$('#bt-name').value) $('#bt-name').value = lsGet('chuanting.nick', '');
+  const lobby = !!me && state === 'lobby' && !BT.fatal;
+  $('#bt-lobby').hidden = !lobby;
+  if (lobby) {
+    const others = st.players.filter((p) => !p.host && p.online);
+    const waiting = others.filter((p) => !p.ready).length;
+    const meRow = st.players.find((p) => p.me);
+    $('#bt-start').hidden = !me.host;
+    $('#bt-ready').hidden = me.host;
+    $('#bt-ready').textContent = meRow?.ready ? '取消准备' : '准备好了';
+    $('#bt-ready').className = `btn ${meRow?.ready ? 'btn--secondary' : 'btn--primary'}`;
+    $('#bt-tip').textContent = me.host
+      ? (!others.length ? '把邀请发给朋友，等他们进来。也可以自己先开始试试。'
+        : waiting ? `还有 ${waiting} 人没点“准备好了”。人齐了就开始，没准备的人也会一起开始。` : '大家都准备好了，可以开始。')
+      : '等房主开始。先点“准备好了”，顺便打开手机的声音。开始后倒计时 3.5 秒，大家同时听同一组词。';
+  }
+  const fin = !!me && state === 'finished';
+  if (fin && BT.wrong == null && BT.words) BT.wrong = BT.words.filter((w, i) => !me.marks[i]?.ok);
+  $('#bt-after').hidden = !fin || !BT.wrong?.length || BT.added;
+  $('#bt-add-wrong').textContent = `把没拼出来的 ${BT.wrong?.length || 0} 个加进生词本`;
+  $('#bt-wx').hidden = !WECHAT || $('#bt-after').hidden;
+  $('#bt-share').hidden = state !== 'lobby' || !!BT.fatal;
+  $('#bt-code').textContent = BT.code;
+  $('#bt-sys-share').hidden = !navigator.share;
+  $('#bt-leave').textContent = lobby ? '离开房间' : '回到川听';
+  $('#bt-board-k').textContent = state === 'finished' ? '名次' : '选手';
+  const players = st?.players || [];
+  $('#bt-count').textContent = !st ? '' : state === 'lobby' ? `${players.length}/${st.max} 人`
+    : state === 'finished' ? `${players.length} 人` : `${players.filter((p) => p.finished).length}/${players.length} 人拼完`;
+  $('#bt-board').innerHTML = st ? players.map((p) => battleRow(p, st)).join('') : '';
+  battleTick();
+}
+
+function battleInvite() {
+  const i = BT.st || BT.info;
+  return `我在川听开了一个听音拼写对战房间${i.title ? `「${i.title}」` : ''}，${i.count} 个词，现在进来一起拼！\n`
+    + `用手机浏览器打开：${SITE_BASE}/?room=${BT.code}\n（在微信里的话，点右上角“…”选“在浏览器打开”）\n`
+    + `房间码：${BT.code}\n要同时在线，房主点开始以后就进不来了。`;
+}
+
+function leaveBattle() {
+  const st = BT.st, me = st?.me;
+  if (me && st.state === 'lobby') battleSend({ t: 'leave' });
+  else if (me && (st.state === 'countdown' || st.state === 'playing') && !BT.done) {
+    if (!confirm('对战正在进行，现在离开就按目前的进度算。确定吗？')) return;
+    battleSend({ t: 'quit' });
+  }
+  battleReset();
+  $('#practice-battle').hidden = true;
+  $('#practice-home').hidden = false;
+  history.replaceState(null, '', `${location.pathname}#practice`);
+  loadHome();
+}
+
+// ---------- 接上页面 ----------
+if (typeof document !== 'undefined' && $('#practice-battle')) {
+  $('#bt-join-btn').addEventListener('click', battleJoin);
+  $('#bt-name').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); battleJoin(); } });
+  $('#bt-ready').addEventListener('click', () => {
+    const meRow = BT.st?.players.find((p) => p.me);
+    if (!battleSend({ t: 'ready', on: !meRow?.ready })) toast('还没连上，稍等一下');
+  });
+  $('#bt-start').addEventListener('click', () => { if (!battleSend({ t: 'start' })) toast('还没连上，稍等一下'); });
+  $('#bt-retry').addEventListener('click', () => { BT.tries = 0; BT.opened = false; battleConnect(); renderBattle(); });
+  $('#bt-add-wrong').addEventListener('click', async () => {
+    if (await addWordsToBook(BT.wrong || [])) { BT.added = true; renderBattle(); }
+  });
+  $('#bt-copy').addEventListener('click', () => copyInvite(battleInvite()));
+  $('#bt-sys-share').addEventListener('click', () => navigator.share?.({ title: '川听对战', text: battleInvite() }).catch(() => {}));
+  $('#bt-leave').addEventListener('click', leaveBattle);
+  // 手机锁屏、切到别的应用再回来：连接多半已经断了，马上重连并重新对时，不等下一次心跳
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible' || !BT.code || !BT.name || BT.fatal) return;
+    if (!BT.ws || BT.ws.readyState > 1) { BT.tries = 0; battleConnect(); } else { BT.rtt = Infinity; battleSend({ t: 'sync', c: Date.now() }); }
+  });
+}

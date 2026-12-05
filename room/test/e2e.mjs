@@ -1,5 +1,6 @@
-// node test/e2e.mjs —— 端到端：起一个本机 wrangler dev（数据放临时目录，过期时间改成 8 秒），
-// 用真的 HTTP 请求走一遍：跨域、发起、开始、交卷、只算第一次、同名加 #2、超限被拒、过期后 404。
+// node test/e2e.mjs —— 端到端：起一个本机 wrangler dev（数据放临时目录，过期时间改成 8 秒，对战的各种等待改成 1–3 秒），
+// 挑战用真的 HTTP 请求走一遍：跨域、发起、开始、交卷、只算第一次、同名加 #2、超限被拒、过期后 404；
+// 对战用真的 WebSocket 走一遍：来源检查、对时、准备、房主移交、开赛、按顺序计分、断线重连、开赛后进不来、宽限期结束、排名。
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -9,13 +10,15 @@ import assert from 'node:assert/strict';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = 8799, TTL = 8000;
+const BT = { BATTLE_COUNTDOWN_MS: 800, BATTLE_GRACE_MS: 1500, BATTLE_HOST_MS: 1200, BATTLE_LOBBY_DROP_MS: 3000, BATTLE_RACE_DROP_MS: 2500 };
 const BASE = `http://127.0.0.1:${PORT}`;
 const ORIGIN = 'http://127.0.0.1:8795';
 const persist = mkdtempSync(join(tmpdir(), 'chuanting-room-'));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const dev = spawn('npx', ['wrangler', 'dev', '--port', String(PORT), '--ip', '127.0.0.1', '--persist-to', persist,
-  '--var', `CHALLENGE_TTL_MS:${TTL}`, '--show-interactive-dev-session=false'], { cwd: ROOT, env: { ...process.env, CI: '1' } });
+  '--var', `CHALLENGE_TTL_MS:${TTL}`, ...Object.entries(BT).flatMap(([k, v]) => ['--var', `${k}:${v}`]),
+  '--show-interactive-dev-session=false'], { cwd: ROOT, env: { ...process.env, CI: '1' } });
 let log = '';
 dev.stdout.on('data', (d) => { log += d; });
 dev.stderr.on('data', (d) => { log += d; });
@@ -41,6 +44,30 @@ async function call(method, path, body, { origin = ORIGIN, raw } = {}) {
 }
 
 const tok = (c) => c.repeat(20);
+
+/** 一个对战连接：收到的消息都记下来，until() 等到满足条件为止 */
+function connect(code, token, name, origin = ORIGIN) {
+  const url = `${BASE.replace(/^http/, 'ws')}/api/challenges/${code}/ws?token=${token}&name=${encodeURIComponent(name)}`;
+  const ws = new WebSocket(url, { headers: { Origin: origin } });
+  const c = { ws, msgs: [], closed: null, opened: false, name };
+  ws.onopen = () => { c.opened = true; };
+  ws.onmessage = (e) => { c.msgs.push(JSON.parse(e.data)); };
+  ws.onclose = (e) => { c.closed = { code: e.code, reason: e.reason }; };
+  ws.onerror = () => {};
+  c.send = (o) => ws.send(JSON.stringify(o));
+  c.state = () => c.msgs.filter((m) => m.t === 'state').at(-1);
+  c.until = async (pred, what, ms = 6000) => {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      const hit = pred(c);
+      if (hit) return hit;
+      await sleep(25);
+    }
+    throw new Error(`${name} 等不到：${what}\n最后几条消息：${JSON.stringify(c.msgs.slice(-3))}\n关闭：${JSON.stringify(c.closed)}`);
+  };
+  return c;
+}
+const W = (i, ok = true, extra = {}) => ({ t: 'word', i, ok, mistakes: ok ? 0 : 3, keys: { ok: (i + 1) * 5, total: (i + 1) * 6 }, ...extra });
 const WORDS = [{ key: 'apple', meaning: '苹果' }, { key: 'make up for', kind: 'phrase', meaning: '弥补' }, { key: 'banana' }];
 let passed = 0;
 async function step(name, fn) {
@@ -136,6 +163,118 @@ try {
     assert.equal((await call('POST', '/api/challenges', 'not json', { raw: '{oops' })).status, 400);
     assert.equal((await call('GET', '/api/challenges/ABC')).status, 404);
     assert.equal((await call('GET', '/api/challenges/ZZZZZZ')).status, 404);
+  });
+
+  let battle;
+  await step('对战：开房间返回 kind=battle；查询给状态和人数；挑战的开始、交卷接口不能用', async () => {
+    const r = await call('POST', '/api/challenges', { kind: 'battle', token: tok('a'), name: '老张', title: '周五对战', words: WORDS });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.kind, 'battle');
+    assert.equal(r.data.state, 'lobby');
+    battle = r.data.code;
+    const info = await call('GET', `/api/challenges/${battle}?token=${tok('a')}`);
+    assert.deepEqual([info.data.kind, info.data.state, info.data.players, info.data.max, info.data.joined], ['battle', 'lobby', 0, 8, false]);
+    assert.equal((await call('POST', `/api/challenges/${battle}/start`, { token: tok('a'), name: 'x' })).status, 409);
+  });
+
+  await step('对战连接：别的网站连不上；连上后能对时；同名加 #2；房主是发起人', async () => {
+    const evil = connect(battle, tok('e'), '坏人', 'https://evil.example');
+    await evil.until((c) => c.closed, '被拒绝');
+    assert.equal(evil.opened, false);
+    const A = connect(battle, tok('a'), '老张');
+    await A.until((c) => c.state()?.players.length === 1, 'A 进房间');
+    assert.equal(A.state().me.host, true);
+    A.send({ t: 'sync', c: 12345 });
+    const sync = await A.until((c) => c.msgs.find((m) => m.t === 'sync'), '对时');
+    assert.equal(sync.c, 12345);
+    assert.ok(Math.abs(sync.s - Date.now()) < 5000);
+    const B = connect(battle, tok('b'), '小王');
+    await A.until((c) => c.state()?.players.length === 2, 'B 进来'); // 同名的先后决定谁是 #2，所以一个一个进
+    const C2 = connect(battle, tok('c'), '小王');
+    await A.until((c) => c.state()?.players.length === 3, '三个人都进来');
+    assert.deepEqual(A.state().players.map((p) => p.name), ['老张', '小王', '小王#2']);
+    assert.ok(!JSON.stringify(A.msgs).includes(tok('b')), '状态里没有别人的令牌');
+    Object.assign(globalThis, { A, B, C2 });
+  });
+
+  await step('大厅：不是房主不能开始；准备；房主掉线 1.2 秒后移交，原房主回来不再是房主', async () => {
+    const { A, B } = globalThis;
+    B.send({ t: 'start' });
+    await B.until((c) => c.msgs.find((m) => m.t === 'error' && /只有房主/.test(m.error)), '不是房主的提示');
+    B.send({ t: 'ready', on: true });
+    await A.until((c) => c.state()?.players.find((p) => p.name === '小王')?.ready, '看到小王准备好了');
+    A.ws.close();
+    await B.until((c) => c.state()?.players.find((p) => p.name === '老张')?.online === false, '看到老张掉线');
+    await B.until((c) => c.state()?.me.host, '房主交给小王', 5000);
+    const A2 = connect(battle, tok('a'), '老张');
+    await A2.until((c) => c.state()?.me, '老张连回来');
+    assert.equal(A2.state().me.host, false);
+    assert.equal((await call('GET', `/api/challenges/${battle}?token=${tok('a')}`)).data.joined, true, '进过房间的人刷新后直接连回去');
+    globalThis.A = A2;
+  });
+
+  await step('开赛：先发题目再倒计时，0.8 秒后进入比赛；开赛后新人进不来', async () => {
+    const { A, B, C2 } = globalThis;
+    B.send({ t: 'start' });
+    for (const c of [A, B, C2]) {
+      await c.until((x) => x.msgs.find((m) => m.t === 'words'), `${c.name} 收到题目`);
+      await c.until((x) => x.state()?.state === 'countdown', `${c.name} 倒计时`);
+    }
+    assert.deepEqual(A.msgs.find((m) => m.t === 'words').words.map((w) => w.key), ['apple', 'make up for', 'banana']);
+    const wordsAt = A.msgs.findIndex((m) => m.t === 'words'), countdownAt = A.msgs.findIndex((m) => m.t === 'state' && m.state === 'countdown');
+    assert.ok(wordsAt < countdownAt, '题目在倒计时状态之前到');
+    await A.until((c) => c.state()?.state === 'playing', '进入比赛', 4000);
+    const late = connect(battle, tok('d'), '迟到');
+    await late.until((c) => c.closed, '迟到的人被关掉');
+    assert.equal(late.closed.code, 4003);
+    assert.match(late.msgs.find((m) => m.t === 'error').error, /已经开始/);
+  });
+
+  await step('比赛：按顺序计分，重发的只回状态，跳号报错；掉线重连后接着拼', async () => {
+    const { A, B, C2 } = globalThis;
+    A.send(W(0));
+    await B.until((c) => c.state()?.players.find((p) => p.name === '老张')?.idx === 1, '看到老张拼了 1 个');
+    const before = A.msgs.length;
+    A.send(W(0));
+    await A.until((c) => c.msgs.length > before, '重发有回应');
+    assert.ok(!A.msgs.slice(before).some((m) => m.t === 'error'), '重发不报错');
+    A.send(W(2));
+    await A.until((c) => c.msgs.find((m) => m.t === 'error' && /对不上/.test(m.error)), '跳号报错');
+    C2.send(W(0, false, { skipped: true }));
+    await C2.until((c) => c.state()?.me.idx === 1, 'C 跳过第 1 个');
+    C2.ws.close();
+    await B.until((c) => c.state()?.players.find((p) => p.name === '小王#2')?.online === false, '看到 C 掉线');
+    const C3 = connect(battle, tok('c'), '小王');
+    await C3.until((c) => c.msgs.find((m) => m.t === 'words') && c.state()?.me, 'C 连回来收到题目和进度');
+    assert.equal(C3.state().me.idx, 1);
+    assert.deepEqual(C3.state().me.marks.map((x) => x.skipped), [true]);
+    globalThis.C2 = C3;
+    B.send(W(0));
+  });
+
+  await step('同一个人在别处又打开：旧连接被关掉（4000），新连接接着用', async () => {
+    const { B } = globalThis;
+    const B2 = connect(battle, tok('b'), '小王');
+    await B.until((c) => c.closed, '旧连接关掉');
+    assert.equal(B.closed.code, 4000);
+    await B2.until((c) => c.state()?.me?.idx === 1, '新连接拿到进度');
+    globalThis.B = B2;
+  });
+
+  await step('第一名拼完开始宽限期，1.5 秒后统一结束；排名先比词数再比用时；查询也显示已结束', async () => {
+    const { A, B, C2 } = globalThis;
+    A.send(W(1));
+    A.send(W(2));
+    await A.until((c) => c.state()?.me.finished && c.state()?.graceEndAt, '老张拼完，开始宽限期');
+    B.send(W(1, false));
+    const end = await C2.until((c) => c.state()?.state === 'finished' && c.state(), '结束', 5000);
+    assert.deepEqual(end.players.map((p) => [p.rank, p.name, p.done]), [[1, '老张', 3], [2, '小王', 1], [3, '小王#2', 0]]);
+    assert.equal(end.players[2].cut, true, 'C 没拼完，按进度算');
+    assert.equal(end.me.rank, 3);
+    assert.equal(A.state().me.rank, 1);
+    const info = await call('GET', `/api/challenges/${battle}`);
+    assert.equal(info.data.state, 'finished');
+    for (const c of [A, B, C2]) c.ws.close();
   });
 
   await step(`过期：${TTL / 1000} 秒后（测试里改短了，正式是 7 天）查询返回 404，数据被删掉`, async () => {

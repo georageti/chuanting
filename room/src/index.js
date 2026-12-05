@@ -1,11 +1,16 @@
-// 川听联机服务（Cloudflare Worker，room.chuanstudio.cn）。V2：房间码挑战，三个普通接口加一个查询：
-//   POST /api/challenges                 发起挑战 {token, name, title, words:[{key, kind, meaning}]} → {code, …}
-//   GET  /api/challenges/:code?token=…   挑战信息和排行榜（带 token 时附上“我”的状态）
-//   POST /api/challenges/:code/start     开始 {token, name} → 题目和服务器记下的开始时间
-//   POST /api/challenges/:code/submit    交卷 {token, results:[{ok, mistakes, skipped}], keys:{ok, total}} → 排行榜
+// 川听联机服务（Cloudflare Worker，room.chuanstudio.cn）。两种房间共用一套房间码：
+// V2 房间码挑战（异步）：
+//   POST /api/challenges                 发起 {kind?, token, name, title, words:[{key, kind, meaning}]} → {code, kind, …}
+//                                        kind 为 "battle" 时开的是实时对战房间（1 天后过期），否则是挑战（7 天）
+//   GET  /api/challenges/:code?token=…   房间信息：挑战带排行榜（带 token 时附上“我”的状态）；对战带状态和人数
+//   POST /api/challenges/:code/start     挑战开始 {token, name} → 题目和服务器记下的开始时间
+//   POST /api/challenges/:code/submit    挑战交卷 {token, results:[{ok, mistakes, skipped}], keys:{ok, total}} → 排行榜
+// V3 实时对战：
+//   GET  /api/challenges/:code/ws?token=…&name=…   WebSocket，消息格式见 battle.js 和 web/battle.js
 // 网页放在别的域名（EdgeOne 上的 ting.chuanstudio.cn、旧的 github.io、Mac 版的 127.0.0.1），所以要跨域：
 // 只放行这些来源；写入类请求必须带合法的 Origin，免得别的网站来刷免费额度。
 import * as C from './challenge.js';
+import * as B from './battle.js';
 
 export { RoomDO } from './room.js';
 
@@ -35,12 +40,13 @@ async function createChallenge(request, env, h) {
   const words = C.cleanWords(body.words);
   const creator = C.cleanText(body.name, C.LIMITS.name, '匿名');
   const title = C.cleanText(body.title, C.LIMITS.title);
-  const ttl = Number(env.CHALLENGE_TTL_MS) || C.CHALLENGE_TTL;
+  const kind = body.kind === 'battle' ? 'battle' : 'challenge';
+  const ttl = kind === 'battle' ? Number(env.BATTLE_TTL_MS) || B.BATTLE_TTL : Number(env.CHALLENGE_TTL_MS) || C.CHALLENGE_TTL;
   // 房间码撞上正在用的挑战就换一个（31^6 ≈ 8.9 亿种，几乎不会撞）
   for (let i = 0; i < 5; i++) {
     const code = C.newCode();
     const stub = env.ROOMS.get(env.ROOMS.idFromName(code), { locationHint: 'apac' });
-    const r = await stub.create({ code, title, creator, words, token, ttl });
+    const r = await stub.create({ code, kind, title, creator, words, token, ttl });
     if (r.status !== 409) return out(r, h);
   }
   return reply(503, { error: '没能分配房间码，请再试一次' }, h);
@@ -60,16 +66,22 @@ export default {
       if (url.pathname === '/') return new Response('川听联机服务\n', { headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
       if (request.method === 'POST' && !allowedOrigin(origin, env)) return reply(403, { error: '只接受川听网页发来的请求' }, h);
       if (url.pathname === '/api/challenges' && request.method === 'POST') return await createChallenge(request, env, h);
-      const m = url.pathname.match(/^\/api\/challenges\/([^/]+)(?:\/(start|submit))?$/);
+      const m = url.pathname.match(/^\/api\/challenges\/([^/]+)(?:\/(start|submit|ws))?$/);
       if (m) {
         const code = C.normalizeCode(decodeURIComponent(m[1]));
         if (!code) return reply(404, { error: '挑战码不对：是 6 位字母和数字' }, h);
         const stub = env.ROOMS.get(env.ROOMS.idFromName(code));
+        if (m[2] === 'ws' && request.method === 'GET') {
+          // 浏览器发 WebSocket 一定带 Origin：只接川听自己的网页，免得别的网站来刷免费额度
+          if (!allowedOrigin(origin, env)) return reply(403, { error: '只接受川听网页发来的连接' }, h);
+          if (request.headers.get('Upgrade') !== 'websocket') return reply(426, { error: '这里要用 WebSocket 连接' }, h);
+          return stub.fetch(request);
+        }
         if (!m[2] && request.method === 'GET') {
           const tok = url.searchParams.get('token');
           return out(await stub.info(tok && TOKEN_RE.test(tok) ? tok : null), h);
         }
-        if (m[2] && request.method === 'POST') {
+        if ((m[2] === 'start' || m[2] === 'submit') && request.method === 'POST') {
           const body = await readJSON(request);
           const token = C.cleanToken(body.token);
           if (m[2] === 'start') return out(await stub.start({ token, name: C.cleanText(body.name, C.LIMITS.name, '匿名') }), h);

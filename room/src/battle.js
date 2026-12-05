@@ -1,0 +1,200 @@
+// 实时对战（V3）的纯逻辑：房间状态机、计分、排名、定时事件。不碰 Cloudflare 的接口，Node 里可以直接测（room/test/battle.test.mjs）。
+// 规则见方案第二版 5.2、5.3 节：
+// - 状态：lobby（大厅）→ countdown（倒计时 3.5 秒）→ playing（进行中）→ finished（结束）。开始以后不再进新人，最多 8 人；
+// - 计时以服务器为准：每拼完一个词，记“收到的时间 − 开赛时间”；按顺序提交，重复提交不会多算；
+// - 全员拼完，或者第一名拼完 60 秒后，统一公布排名；比赛中掉线 60 秒，按当时的进度算完；
+// - 大厅里房主掉线 15 秒，房主交给最早进来、还在线的人；大厅里掉线 30 秒的人让出名额；
+// - 排名：先比拼出来的词数，再比用时（拼完的按最后一个词的时间，没拼完的按拼到的最后一个词的时间），再比谁先进房间。
+// 房间数据（meta）是一个普通对象，players 以身份令牌为键；给前端看的一律用随机的 pid，不带令牌。
+import { BadRequest, uniqueName, DAY } from './challenge.js';
+
+export const BATTLE_TTL = DAY;
+export const DEFAULTS = { countdown: 3500, grace: 60000, hostGrace: 15000, lobbyDrop: 30000, raceDrop: 60000, maxPlayers: 8 };
+
+/** 时间参数：正式环境用默认值；端到端测试用环境变量改短 */
+export function config(env = {}) {
+  const n = (v, d) => (Number(v) > 0 ? Number(v) : d);
+  return {
+    countdown: n(env.BATTLE_COUNTDOWN_MS, DEFAULTS.countdown),
+    grace: n(env.BATTLE_GRACE_MS, DEFAULTS.grace),
+    hostGrace: n(env.BATTLE_HOST_MS, DEFAULTS.hostGrace),
+    lobbyDrop: n(env.BATTLE_LOBBY_DROP_MS, DEFAULTS.lobbyDrop),
+    raceDrop: n(env.BATTLE_RACE_DROP_MS, DEFAULTS.raceDrop),
+    maxPlayers: DEFAULTS.maxPlayers,
+  };
+}
+
+const pidOf = () => crypto.randomUUID().replace(/-/g, '').slice(0, 10);
+const list = (m) => Object.values(m.players);
+const clampInt = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.floor(Number(v) || 0)));
+
+export function newBattle({ code, title, creator, token, words, now, ttl }) {
+  // 房主先记成发起人；发起人一直没连上来，15 秒后照常移交
+  return { kind: 'battle', code, title, creator, creatorToken: token, words, createdAt: now, expireAt: now + ttl,
+    state: 'lobby', host: token, hostAwayAt: now, startAt: null, graceEndAt: null, endedAt: null, players: {} };
+}
+
+/** 进房间或重连。新人只能在大厅里进，人满了不能进 */
+export function join(m, { token, name, now }, cfg) {
+  let p = m.players[token];
+  if (!p) {
+    if (m.state !== 'lobby') throw new BadRequest('对战已经开始了，等下一局吧', 409);
+    if (list(m).length >= cfg.maxPlayers) throw new BadRequest(`房间满了（最多 ${cfg.maxPlayers} 人）`, 403);
+    p = { token, pid: pidOf(), name: uniqueName(name, list(m).map((x) => x.name)), joinedAt: now, ready: false,
+      online: true, offlineAt: null, idx: 0, marks: [], keys: { ok: 0, total: 0 }, lastAt: null, doneAt: null,
+      finished: false, left: false, cut: false };
+    m.players[token] = p;
+  }
+  p.online = true;
+  p.offlineAt = null;
+  if (!m.host) m.host = token;
+  if (m.host === token) m.hostAwayAt = null;
+  return p;
+}
+
+export function setOffline(m, token, now) {
+  const p = m.players[token];
+  if (!p || !p.online) return false;
+  p.online = false;
+  p.offlineAt = now;
+  return true;
+}
+
+function endRace(m, now) {
+  m.state = 'finished';
+  m.endedAt = now;
+  for (const p of list(m)) if (!p.finished) { p.finished = true; p.cut = true; }
+}
+
+/** 处理所有到期的事：倒计时结束、房主移交、让出名额、比赛中掉线、宽限期结束、全员拼完。有变化返回 true */
+export function tick(m, now, cfg) {
+  let changed = false;
+  if (m.state === 'lobby') {
+    for (const p of list(m)) {
+      if (!p.online && p.offlineAt != null && now >= p.offlineAt + cfg.lobbyDrop) { delete m.players[p.token]; changed = true; }
+    }
+    const hostHere = m.host && m.players[m.host]?.online;
+    if (!hostHere && m.host) {
+      if (m.hostAwayAt == null) { m.hostAwayAt = now; changed = true; } else if (now >= m.hostAwayAt + cfg.hostGrace) {
+        const next = list(m).filter((p) => p.online).sort((a, b) => a.joinedAt - b.joinedAt)[0];
+        m.host = next ? next.token : null; // 没人在线：下一个进来的人当房主
+        m.hostAwayAt = null;
+        changed = true;
+      }
+    }
+  }
+  if (m.state === 'countdown' && now >= m.startAt) { m.state = 'playing'; changed = true; }
+  if (m.state === 'playing') {
+    for (const p of list(m)) {
+      if (!p.finished && !p.online && p.offlineAt != null && now >= p.offlineAt + cfg.raceDrop) { p.finished = true; p.left = true; changed = true; }
+    }
+    if (list(m).every((p) => p.finished) || (m.graceEndAt != null && now >= m.graceEndAt)) { endRace(m, now); changed = true; }
+  }
+  return changed;
+}
+
+/** 下一件要做的事的时间（每个 Durable Object 只能有一个 alarm，统一设到最早的那个） */
+export function nextAt(m, cfg) {
+  const t = [m.expireAt];
+  if (m.state === 'lobby') {
+    for (const p of list(m)) if (!p.online && p.offlineAt != null) t.push(p.offlineAt + cfg.lobbyDrop);
+    if (m.host && m.hostAwayAt != null) t.push(m.hostAwayAt + cfg.hostGrace);
+  }
+  if (m.state === 'countdown') t.push(m.startAt);
+  if (m.state === 'playing') {
+    for (const p of list(m)) if (!p.finished && !p.online && p.offlineAt != null) t.push(p.offlineAt + cfg.raceDrop);
+    if (m.graceEndAt != null) t.push(m.graceEndAt);
+  }
+  return Math.min(...t);
+}
+
+/**
+ * 处理一条消息。返回 {changed, error, ack, started, leave}：
+ * changed 要存盘并广播；ack 只给发消息的人回一份最新状态；started 先给大家发题目；leave 关掉这个连接。
+ */
+export function handle(m, token, msg, now, cfg) {
+  const p = m.players[token];
+  if (!p) return { error: '你不在这个房间里，请刷新页面' };
+  switch (msg?.t) {
+    case 'ready':
+      if (m.state !== 'lobby') return {};
+      p.ready = !!msg.on;
+      return { changed: true };
+    case 'start': {
+      if (m.state !== 'lobby') return {};
+      if (m.host !== token) return { error: '只有房主能开始' };
+      for (const q of list(m)) if (!q.online) delete m.players[q.token]; // 掉线的人不参加这一局
+      m.state = 'countdown';
+      m.startAt = now + cfg.countdown;
+      m.hostAwayAt = null;
+      return { changed: true, started: true };
+    }
+    case 'word': {
+      // 各端按换算后的本地时间起跑，允许 1 秒的时钟误差
+      const live = m.state === 'playing' || (m.state === 'countdown' && now >= m.startAt - 1000);
+      if (!live) return { error: m.state === 'finished' ? '这一局已经结束了' : '还没开始' };
+      if (p.finished) return { ack: true };
+      const i = Math.floor(Number(msg.i));
+      if (!(i >= 0)) return { error: '进度不对' };
+      if (i < p.idx) return { ack: true }; // 断线重连后重发的，已经算过了
+      if (i !== p.idx || i >= m.words.length) return { error: '进度对不上，请刷新页面', ack: true };
+      const skipped = msg.skipped === true;
+      p.marks[i] = { ok: msg.ok === true && !skipped, skipped, mistakes: clampInt(msg.mistakes, 0, 99) };
+      p.idx = i + 1;
+      p.lastAt = Math.max(0, now - m.startAt);
+      const kOk = clampInt(msg.keys?.ok, 0, 100000), kTotal = Math.max(kOk, clampInt(msg.keys?.total, 0, 100000));
+      if (kTotal >= p.keys.total) p.keys = { ok: kOk, total: kTotal };
+      if (p.idx >= m.words.length) {
+        p.finished = true;
+        p.doneAt = p.lastAt;
+        if (m.graceEndAt == null) m.graceEndAt = now + cfg.grace;
+      }
+      return { changed: true };
+    }
+    case 'quit':
+      if (m.state !== 'countdown' && m.state !== 'playing') return {};
+      if (!p.finished) { p.finished = true; p.left = true; }
+      return { changed: true };
+    case 'leave':
+      if (m.state !== 'lobby') return {};
+      delete m.players[token];
+      return { changed: true, leave: true };
+    default:
+      return { error: '看不懂的消息' };
+  }
+}
+
+export function stats(p) {
+  const done = p.marks.filter((x) => x?.ok).length;
+  return { done, ms: p.doneAt ?? p.lastAt, acc: p.keys.total ? Math.round((p.keys.ok / p.keys.total) * 1000) / 1000 : 0 };
+}
+
+const msKey = (x) => (x.ms == null ? Number.MAX_SAFE_INTEGER : x.ms);
+export function ranked(m) {
+  return list(m).map((p) => ({ p, ...stats(p) }))
+    .sort((a, b) => b.done - a.done || msKey(a) - msKey(b) || a.p.joinedAt - b.p.joinedAt);
+}
+
+/** 给某个人看的房间状态：大厅和比赛中按进房间的先后排，结束后按名次排；不带任何人的令牌 */
+export function snapshot(m, token, now, cfg) {
+  const order = ranked(m);
+  const rankOf = new Map(order.map((x, i) => [x.p.token, i + 1]));
+  const players = (m.state === 'finished' ? order.map((x) => x.p) : list(m).sort((a, b) => a.joinedAt - b.joinedAt)).map((p) => {
+    const s = stats(p);
+    return { id: p.pid, name: p.name, host: p.token === m.host, me: p.token === token, online: p.online, ready: p.ready,
+      idx: p.idx, done: s.done, finished: p.finished, left: p.left, cut: p.cut, ms: s.ms, acc: s.acc,
+      rank: m.state === 'finished' ? rankOf.get(p.token) : null };
+  });
+  const p = m.players[token];
+  return {
+    t: 'state', kind: 'battle', code: m.code, title: m.title, creator: m.creator, count: m.words.length, max: cfg.maxPlayers,
+    state: m.state, now, startAt: m.startAt, graceEndAt: m.graceEndAt, expireAt: m.expireAt, players,
+    me: p ? { id: p.pid, name: p.name, host: p.token === m.host, idx: p.idx, marks: p.marks, keys: p.keys, finished: p.finished,
+      rank: m.state === 'finished' ? rankOf.get(token) : null } : null,
+  };
+}
+
+/** 查询接口（GET）里给的概况：还没进房间的人用来决定显示什么 */
+export function summary(m) {
+  return { state: m.state, players: list(m).length, max: DEFAULTS.maxPlayers };
+}

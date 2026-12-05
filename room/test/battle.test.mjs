@@ -1,0 +1,159 @@
+// node --test test/battle.test.mjs —— 实时对战的纯逻辑：进房间、房主移交、让出名额、开赛、按顺序计分、宽限期、掉线、排名
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import * as B from '../src/battle.js';
+import { cleanWords } from '../src/challenge.js';
+
+const cfg = B.config({});
+const WORDS = cleanWords([{ key: 'apple' }, { key: 'make up for' }, { key: 'banana' }]);
+const tok = (c) => c.repeat(20);
+const room = (now = 0) => B.newBattle({ code: 'K7M2QX', title: 'Unit 3', creator: '老张', token: tok('a'), words: WORDS, now, ttl: B.BATTLE_TTL });
+const word = (i, ok = true, extra = {}) => ({ t: 'word', i, ok, mistakes: 0, keys: { ok: (i + 1) * 5, total: (i + 1) * 5 }, ...extra });
+
+test('进房间：发起人当房主，同名加 #2；开始后不进新人；最多 8 人', () => {
+  const m = room();
+  B.join(m, { token: tok('a'), name: '老张', now: 1 }, cfg);
+  B.join(m, { token: tok('b'), name: '老张', now: 2 }, cfg);
+  assert.equal(m.host, tok('a'));
+  assert.equal(m.hostAwayAt, null);
+  assert.equal(m.players[tok('b')].name, '老张#2');
+  for (const c of 'cdefgh') B.join(m, { token: tok(c), name: c, now: 3 }, cfg);
+  assert.throws(() => B.join(m, { token: tok('i'), name: 'i', now: 4 }, cfg), /满了/);
+  B.join(m, { token: tok('b'), name: '老张', now: 5 }, cfg); // 已经在里面的人重连不受人数限制
+  assert.equal(B.handle(m, tok('a'), { t: 'start' }, 10, cfg).started, true);
+  assert.throws(() => B.join(m, { token: tok('z'), name: 'z', now: 11 }, cfg), /已经开始/);
+});
+
+test('大厅：房主掉线 15 秒移交给最早进来的人；掉线 30 秒让出名额；只有房主能开始', () => {
+  const m = room(0);
+  B.join(m, { token: tok('a'), name: 'A', now: 0 }, cfg);
+  B.join(m, { token: tok('b'), name: 'B', now: 1 }, cfg);
+  B.join(m, { token: tok('c'), name: 'C', now: 2 }, cfg);
+  assert.equal(B.handle(m, tok('b'), { t: 'start' }, 3, cfg).error, '只有房主能开始');
+  B.setOffline(m, tok('a'), 1000);
+  B.tick(m, 1000, cfg);
+  assert.equal(m.hostAwayAt, 1000);
+  assert.equal(B.nextAt(m, cfg), 1000 + cfg.hostGrace);
+  assert.equal(B.tick(m, 1000 + cfg.hostGrace - 1, cfg), false);
+  B.tick(m, 1000 + cfg.hostGrace, cfg);
+  assert.equal(m.host, tok('b'));
+  B.join(m, { token: tok('a'), name: 'A', now: 20000 }, cfg); // 原房主回来了，不再是房主
+  assert.equal(m.host, tok('b'));
+  B.setOffline(m, tok('c'), 21000);
+  B.tick(m, 21000 + cfg.lobbyDrop, cfg);
+  assert.equal(m.players[tok('c')], undefined, '掉线 30 秒让出名额');
+});
+
+test('发起人一直没连上来：15 秒后房主交给在线的人；没人在线就等下一个进来的人', () => {
+  const m = room(0);
+  B.tick(m, cfg.hostGrace, cfg);
+  assert.equal(m.host, null);
+  B.join(m, { token: tok('b'), name: 'B', now: cfg.hostGrace + 1 }, cfg);
+  assert.equal(m.host, tok('b'));
+});
+
+test('开赛：掉线的人不参加；倒计时结束进入比赛；按顺序计分，重复提交和跳号不算', () => {
+  const m = room(0);
+  B.join(m, { token: tok('a'), name: 'A', now: 0 }, cfg);
+  B.join(m, { token: tok('b'), name: 'B', now: 1 }, cfg);
+  B.join(m, { token: tok('c'), name: 'C', now: 2 }, cfg);
+  B.setOffline(m, tok('c'), 5);
+  B.handle(m, tok('a'), { t: 'start' }, 100, cfg);
+  assert.equal(m.state, 'countdown');
+  assert.equal(m.startAt, 100 + cfg.countdown);
+  assert.equal(m.players[tok('c')], undefined);
+  assert.equal(B.handle(m, tok('a'), word(0), 101, cfg).error, '还没开始');
+  assert.equal(B.nextAt(m, cfg), m.startAt);
+  B.tick(m, m.startAt, cfg);
+  assert.equal(m.state, 'playing');
+  const t0 = m.startAt;
+  assert.equal(B.handle(m, tok('a'), word(0), t0 + 4000, cfg).changed, true);
+  assert.deepEqual(B.handle(m, tok('a'), word(0), t0 + 4100, cfg), { ack: true }, '重发的不算');
+  assert.equal(B.handle(m, tok('a'), word(2), t0 + 4200, cfg).error, '进度对不上，请刷新页面');
+  B.handle(m, tok('a'), word(1, true, { skipped: true }), t0 + 6000, cfg);
+  const a = m.players[tok('a')];
+  assert.deepEqual(a.marks.map((x) => x.ok), [true, false], '跳过的不算拼出来');
+  assert.equal(a.idx, 2);
+  assert.equal(a.lastAt, 6000);
+});
+
+test('第一名拼完开始 60 秒宽限期；到时间统一结束，没拼完的按进度算；全员拼完立刻结束', () => {
+  const m = room(0);
+  for (const [c, t] of [['a', 0], ['b', 1]]) B.join(m, { token: tok(c), name: c, now: t }, cfg);
+  B.handle(m, tok('a'), { t: 'start' }, 0, cfg);
+  B.tick(m, m.startAt, cfg);
+  const t0 = m.startAt;
+  for (let i = 0; i < 3; i++) B.handle(m, tok('a'), word(i), t0 + (i + 1) * 3000, cfg);
+  assert.equal(m.players[tok('a')].finished, true);
+  assert.equal(m.graceEndAt, t0 + 9000 + cfg.grace);
+  B.handle(m, tok('b'), word(0), t0 + 5000, cfg);
+  B.tick(m, m.graceEndAt, cfg);
+  assert.equal(m.state, 'finished');
+  assert.equal(m.players[tok('b')].cut, true);
+  const s = B.snapshot(m, tok('b'), m.graceEndAt, cfg);
+  assert.deepEqual(s.players.map((p) => [p.rank, p.name, p.done, p.ms]), [[1, 'a', 3, 9000], [2, 'b', 1, 5000]]);
+  assert.equal(s.me.rank, 2);
+
+  const n = room(0);
+  for (const c of 'ab') B.join(n, { token: tok(c), name: c, now: 0 }, cfg);
+  B.handle(n, tok('a'), { t: 'start' }, 0, cfg);
+  B.tick(n, n.startAt, cfg);
+  for (const c of 'ab') for (let i = 0; i < 3; i++) B.handle(n, tok(c), word(i), n.startAt + 1000 * (i + 1), cfg);
+  B.tick(n, n.startAt + 3000, cfg);
+  assert.equal(n.state, 'finished', '全员拼完立刻结束');
+});
+
+test('比赛中掉线 60 秒按当时的进度算完；中途退出马上算完；重连回来接着拼', () => {
+  const m = room(0);
+  for (const c of 'abc') B.join(m, { token: tok(c), name: c, now: 0 }, cfg);
+  B.handle(m, tok('a'), { t: 'start' }, 0, cfg);
+  B.tick(m, m.startAt, cfg);
+  const t0 = m.startAt;
+  B.handle(m, tok('b'), word(0), t0 + 1000, cfg);
+  B.setOffline(m, tok('b'), t0 + 2000);
+  assert.equal(B.nextAt(m, cfg), t0 + 2000 + cfg.raceDrop);
+  B.join(m, { token: tok('b'), name: 'b', now: t0 + 3000 }, cfg); // 3 秒后连回来
+  assert.equal(m.players[tok('b')].online, true);
+  assert.equal(B.handle(m, tok('b'), word(1), t0 + 4000, cfg).changed, true, '接着拼第 2 个');
+  B.handle(m, tok('c'), { t: 'quit' }, t0 + 5000, cfg);
+  assert.equal(m.players[tok('c')].left, true);
+  B.setOffline(m, tok('a'), t0 + 6000);
+  B.tick(m, t0 + 6000 + cfg.raceDrop, cfg);
+  assert.equal(m.players[tok('a')].left, true);
+  assert.equal(m.state, 'playing', 'b 还在线、还没拼完');
+  B.handle(m, tok('b'), word(2), t0 + 70000, cfg);
+  B.tick(m, t0 + 70000, cfg);
+  assert.equal(m.state, 'finished');
+});
+
+test('排名：先比拼出来的词数，再比用时；状态里不带任何人的令牌；正确率按按键算', () => {
+  const m = room(0);
+  for (const [c, t] of [['a', 0], ['b', 1], ['c', 2]]) B.join(m, { token: tok(c), name: c, now: t }, cfg);
+  B.handle(m, tok('a'), { t: 'start' }, 0, cfg);
+  B.tick(m, m.startAt, cfg);
+  const t0 = m.startAt;
+  B.handle(m, tok('a'), word(0, true, { keys: { ok: 4, total: 5 } }), t0 + 3000, cfg);
+  B.handle(m, tok('b'), word(0), t0 + 2000, cfg);
+  B.handle(m, tok('b'), word(1, false), t0 + 9000, cfg);
+  // a 和 b 都拼出 1 个：a 在 3 秒时拼出来；b 拼到第 2 个（没拼出来）用了 9 秒，所以 a 在前；c 一个没拼
+  assert.deepEqual(B.ranked(m).map((x) => [x.p.name, x.done, x.ms]), [['a', 1, 3000], ['b', 1, 9000], ['c', 0, null]]);
+  const s = B.snapshot(m, tok('a'), t0 + 10000, cfg);
+  assert.equal(s.players.find((p) => p.me).acc, 0.8);
+  for (const c of 'abc') assert.ok(!JSON.stringify(s).includes(tok(c)), '不泄露令牌');
+  assert.equal(s.me.idx, 1);
+  assert.deepEqual(s.me.keys, { ok: 4, total: 5 }, '重连后接着数按键');
+});
+
+test('消息校验：不在房间里、看不懂的消息、结束后再交都给出原因', () => {
+  const m = room(0);
+  B.join(m, { token: tok('a'), name: 'A', now: 0 }, cfg);
+  assert.match(B.handle(m, tok('x'), { t: 'ready', on: true }, 1, cfg).error, /不在这个房间/);
+  assert.equal(B.handle(m, tok('a'), { t: 'dance' }, 1, cfg).error, '看不懂的消息');
+  assert.equal(B.handle(m, tok('a'), { t: 'ready', on: true }, 1, cfg).changed, true);
+  assert.equal(m.players[tok('a')].ready, true);
+  assert.equal(B.handle(m, tok('a'), { t: 'leave' }, 2, cfg).leave, true);
+  assert.equal(m.players[tok('a')], undefined);
+  const env = B.config({ BATTLE_GRACE_MS: '500', BATTLE_HOST_MS: 'x' });
+  assert.equal(env.grace, 500);
+  assert.equal(env.hostGrace, B.DEFAULTS.hostGrace, '不是数字的用默认值');
+});

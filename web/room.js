@@ -1,4 +1,5 @@
 // 房间码挑战（V2，方案第二版 5.x 节）：从生词本的一组词发起挑战，朋友用链接或挑战码加入，各自拼完交卷，看排行榜。
+// 实时对战（V3）也从这里发起、用同一套房间码打开，打开后交给 battle.js。
 // 和 app.js 一样是普通 <script>，排在它后面，共用它的全局（$、api、P、showCard、toast、loading、lsGet、lsSet…）。
 // 联机接口在 ROOM_BASE（Cloudflare Worker，跨域调用），计时以服务器为准；身份令牌和昵称记在本机。
 // 挑战复用纯单词模式的拼写界面（P.challenge 不为空时）：不能偷看，“不会”变成“跳过”，不写复习记录。
@@ -80,18 +81,22 @@ function leftText(expireAt) {
 const nickOf = (raw) => String(raw ?? '').replace(/\s+/g, ' ').trim().slice(0, 16);
 
 // ---------- 发起 ----------
-async function createChallenge(g) {
+/** 从生词本的一组词发起：kind 是 'challenge'（挑战，各自拼）或 'battle'（实时对战，一起拼） */
+async function createChallenge(g, kind = 'challenge') {
+  const battle = kind === 'battle';
+  const what = battle ? '对战' : '挑战';
   const items = (g?.items || []).filter((w) => w.kind !== 'sentence');
-  if (!items.length) return toast('这组都是整句；挑战只拼单词和词组');
-  const name = nickOf(prompt('你的名字（朋友会在排行榜上看到）', lsGet('chuanting.nick', '')));
+  if (!items.length) return toast(`这组都是整句；${what}只拼单词和词组`);
+  const name = nickOf(prompt(battle ? '你的名字（房间里的人会看到）' : '你的名字（朋友会在排行榜上看到）', lsGet('chuanting.nick', '')));
   if (!name) return;
   lsSet('chuanting.nick', name);
   const words = items.slice(0, 100).map((w) => ({ key: w.key, kind: w.kind, meaning: shortMeaning(w.translation) }));
-  loading(true, '正在发起挑战…');
+  loading(true, battle ? '正在开房间…' : '正在发起挑战…');
   try {
-    const r = await roomApi('/api/challenges', { token: roomId(), name, title: g.label, words }, { retry: false });
-    if (items.length > 100) toast('一个挑战最多 100 个词，用了这组的前 100 个', 5000);
-    await openChallenge(r.code);
+    const r = await roomApi('/api/challenges', { kind, token: roomId(), name, title: g.label, words }, { retry: false });
+    if (items.length > 100) toast(`一个${what}最多 100 个词，用了这组的前 100 个`, 5000);
+    if (battle) openBattle(r.code, r, { name });
+    else await openChallenge(r.code);
   } catch (e) {
     toast(e.message, 5000);
   } finally {
@@ -101,7 +106,7 @@ async function createChallenge(g) {
 
 // ---------- 大厅 / 成绩 ----------
 function showChallengeView() {
-  for (const id of ['practice-home', 'practice-run', 'practice-done']) $('#' + id).hidden = true;
+  for (const id of ['practice-home', 'practice-run', 'practice-done', 'practice-battle']) $('#' + id).hidden = true;
   $('#practice-challenge').hidden = false;
   document.body.classList.remove('is-focus', 'is-word', 'is-challenge');
   if (!$('#practice').classList.contains('active')) showTab('practice');
@@ -113,7 +118,7 @@ async function openChallenge(code) {
   CH.info = null;
   CH.wrong = [];
   showChallengeView();
-  $('#ch-title').textContent = '正在载入挑战…';
+  $('#ch-title').textContent = '正在载入…';
   $('#ch-sub').textContent = '';
   $('#ch-mine').innerHTML = '';
   $('#ch-start-box').hidden = true;
@@ -122,10 +127,13 @@ async function openChallenge(code) {
   $('#ch-board').innerHTML = '';
   $('#ch-count').textContent = '';
   try {
-    CH.info = await roomApi(`/api/challenges/${code}?token=${roomId()}`);
+    const info = await roomApi(`/api/challenges/${code}?token=${roomId()}`);
+    if (CH.code !== code) return; // 等的时候已经离开了
+    if (info.kind === 'battle') { CH.code = null; return openBattle(code, info); }
+    CH.info = info;
     renderChallenge();
   } catch (e) {
-    $('#ch-title').textContent = '打不开这个挑战';
+    $('#ch-title').textContent = '打不开这个房间';
     $('#ch-sub').textContent = `${e.message}（挑战码 ${code}）`;
   }
 }
@@ -185,12 +193,17 @@ async function startChallenge() {
   }
 }
 
-function beginChallengeRun(r) {
-  const cards = r.words.map((w) => ({
+/** 服务器给的题目 → 纯单词模式的卡片（挑战和对战共用） */
+function wordCards(words) {
+  return words.map((w) => ({
     key: w.key, kind: w.kind, drill: 'word', answer: [w.key], segments: [], sentence: '', translation: w.meaning || '',
     meaning: w.meaning || '', phonetic: '', levelName: '', isNew: false, ctxId: null, hint: '', note: '', source: 'word',
     spoken_key: w.key.split(' ').map((x) => SPOKEN_PH[x] || x).join(' '),
   }));
+}
+
+function beginChallengeRun(r) {
+  const cards = wordCards(r.words);
   P.token++;
   Object.assign(P, { cards, i: 0, cur: null, results: [], keys: cards.map((c) => c.key), offset: cards.length, total: cards.length,
     skipped: [], mode: 'cloze', drill: 'word', busy: false,
@@ -211,15 +224,18 @@ function challengeCount() {
   return `${Math.min(P.i + 1, P.total)} / ${P.total} · ${clock(Date.now() + ch.skew - ch.startedAt)}`;
 }
 
-/** app.js 的 finish() 在挑战里调这个代替写复习记录 */
+/** app.js 的 finish() 在挑战和对战里调这个代替写复习记录；对战每拼完一个词马上报给服务器 */
 function challengeRecord(st, correct) {
-  P.challenge.marks[P.i] = { ok: correct, skipped: !!st.skipped, mistakes: st.mistakes || 0 };
+  const mark = { ok: correct, skipped: !!st.skipped, mistakes: st.mistakes || 0 };
+  P.challenge.marks[P.i] = mark;
+  if (P.challenge.battle) battleWord(P.i, mark);
   return { grade: correct ? 3 : 1, state: { due: null } };
 }
 
 /** 拼完最后一个（app.js 的 showDone）或中途退出：没拼到的词算跳过，交卷 */
 async function challengeDone() {
   const ch = P.challenge;
+  if (ch?.battle) return battleRunEnd('done');
   if (!ch || CH.submitting) return;
   clearInterval(CH.timer);
   Audio_.stop();
@@ -253,25 +269,32 @@ async function submitChallenge() {
 }
 
 function challengeQuit() {
+  if (P.challenge?.battle) return battleQuit();
   if (!confirm('现在退出就按目前的进度交卷，没拼到的词算没拼出来。确定吗？')) { TypeInput.focus(); return; }
   challengeDone();
 }
 
-async function addWrongToBook() {
-  const list = CH.wrong;
-  if (!list.length) return;
+/** 没拼出来的词加进自己的生词本（挑战和对战共用），成功返回 true */
+async function addWordsToBook(list) {
+  if (!list.length) return false;
   loading(true, '正在加进生词本…');
   try {
     const r = await api('/api/items/direct', { json: { items: list.map((w) => ({ key: w.key, kind: w.kind, meaning: w.meaning })) } });
     toast(r.added ? `加进生词本 ${r.added} 个${r.added < list.length ? `（另外 ${list.length - r.added} 个本来就有）` : ''}，可以用“纯单词”练`
       : '这些词本来就在生词本里', 5000);
-    CH.wrong = [];
-    renderChallenge();
+    return true;
   } catch (e) {
     toast(e.message, 5000);
+    return false;
   } finally {
     loading(false);
   }
+}
+
+async function addWrongToBook() {
+  if (!(await addWordsToBook(CH.wrong))) return;
+  CH.wrong = [];
+  renderChallenge();
 }
 
 // ---------- 邀请 ----------
@@ -281,8 +304,7 @@ function inviteText() {
     + `用手机浏览器打开：${SITE_BASE}/?room=${CH.code}\n（在微信里的话，点右上角“…”选“在浏览器打开”）\n挑战码：${CH.code}`;
 }
 
-async function copyInvite() {
-  const text = inviteText();
+async function copyInvite(text = inviteText()) {
   try {
     await navigator.clipboard.writeText(text);
   } catch {
@@ -313,13 +335,13 @@ if (typeof document !== 'undefined' && $('#practice-challenge')) {
   $('#ch-name').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); startChallenge(); } });
   $('#ch-refresh').addEventListener('click', () => (CH.pending ? submitChallenge() : openChallenge(CH.code)));
   $('#ch-add-wrong').addEventListener('click', addWrongToBook);
-  $('#ch-copy').addEventListener('click', copyInvite);
+  $('#ch-copy').addEventListener('click', () => copyInvite());
   $('#ch-sys-share').addEventListener('click', () => navigator.share?.({ title: '川听挑战', text: inviteText() }).catch(() => {}));
   $('#ch-leave').addEventListener('click', leaveChallenge);
   $('#join-form').addEventListener('submit', (e) => {
     e.preventDefault();
     const code = roomCode($('#join-code').value);
-    if (!code) return toast('挑战码是 6 位字母和数字（没有 0、O、1、I、L）');
+    if (!code) return toast('房间码是 6 位字母和数字（没有 0、O、1、I、L）');
     $('#join-code').value = '';
     openChallenge(code);
   });

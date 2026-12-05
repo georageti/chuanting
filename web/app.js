@@ -8,7 +8,7 @@ const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 // 手机网页版（mobile/）没有服务器：页面先放一个 window.CHUANTING_READY，本地接口装好后用 window.CHUANTING.api 处理
 const LOCAL = typeof window !== "undefined" && !!window.CHUANTING_LOCAL;
-// 联机（V2 房间码挑战，逻辑在 room.js）：接口是 Cloudflare 上的 Worker，网页在别的域名，跨域调用；为空时不显示联机入口。
+// 联机（V2 房间码挑战在 room.js，V3 实时对战在 battle.js）：接口是 Cloudflare 上的 Worker，网页在别的域名，跨域调用；为空时不显示联机入口。
 // 本机调试：浏览器控制台里 localStorage.setItem('chuanting.roombase', 'http://127.0.0.1:8788') 指向 wrangler dev。
 const ROOM_BASE = (() => { try { return localStorage.getItem('chuanting.roombase') ?? 'https://room.chuanstudio.cn'; } catch { return 'https://room.chuanstudio.cn'; } })();
 const SITE_BASE = 'https://ting.chuanstudio.cn'; // 手机网页版的正式地址（EdgeOne），邀请链接用它
@@ -1222,7 +1222,8 @@ function renderWords() {
       + '</div>'
       + (g.items.length ? `<div class="w-group__acts"><span class="muted">练这组</span><button class="text-btn" data-drill-g="${gi}" data-drill="context">语境句</button>`
         + `<button class="text-btn" data-drill-g="${gi}" data-drill="word">纯单词</button>`
-        + (ROOM_BASE ? `<button class="text-btn text-btn--accent" data-challenge-g="${gi}">发挑战</button>` : '') + '</div>' : '')
+        + (ROOM_BASE ? `<button class="text-btn text-btn--accent" data-challenge-g="${gi}">发挑战</button>`
+          + `<button class="text-btn text-btn--accent" data-battle-g="${gi}">开对战</button>` : '') + '</div>' : '')
       + '</div>';
   };
   // 改名、删除放在这个分组显示出来的第一个小组下面（切成几个小组时只放一次）
@@ -1257,6 +1258,7 @@ function renderWords() {
     startSession('all', WORD_GROUPS[+b.dataset.drillG].items.map((w) => w.key), b.dataset.drill);
   }));
   $$('[data-challenge-g]').forEach((b) => b.addEventListener('click', () => createChallenge(WORD_GROUPS[+b.dataset.challengeG])));
+  $$('[data-battle-g]').forEach((b) => b.addEventListener('click', () => createChallenge(WORD_GROUPS[+b.dataset.battleG], 'battle')));
   $$('[data-sel-g]').forEach((c) => c.addEventListener('change', () => {
     const g = WORD_GROUPS[+c.dataset.selG];
     for (const w of g.items) { if (c.checked) selAdd(w.key, g.gid); else WSEL.delete(w.key); }

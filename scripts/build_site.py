@@ -1,6 +1,6 @@
 """拼出手机网页版（纯静态网站）：dist/site/，可以直接放到 GitHub Pages 等静态托管上。
 
-界面和 Mac 版共用 web/（index.html、app.css、app.js、typer.js、room.js、字体、图标），只是：
+界面和 Mac 版共用 web/（index.html、app.css、app.js、typer.js、room.js、battle.js、字体、图标），只是：
 - <html> 加上 class="mobile-web"（隐藏 Mac 专用的功能，显示手机专用的）
 - 在 app.js 之前声明“本地模式”，之后加载 mobile/boot.js（浏览器里的本地接口）
 - 加上 PWA 清单、苹果主屏幕图标，以及 no-referrer（在线朗读接口要求不带来源网址）
@@ -59,7 +59,7 @@ def main() -> None:
     if OUT.exists():
         shutil.rmtree(OUT)
     OUT.mkdir(parents=True)
-    for name in ("app.css", "app.js", "typer.js", "room.js"):
+    for name in ("app.css", "app.js", "typer.js", "room.js", "battle.js"):
         shutil.copy2(web / name, OUT / name)
     for d in ("fonts", "icons"):
         shutil.copytree(web / d, OUT / d)
@@ -71,7 +71,7 @@ def main() -> None:
     html = (web / "index.html").read_text(encoding="utf-8")
     html = html.replace('<html lang="zh-CN"', '<html lang="zh-CN" class="mobile-web"', 1)
     html = html.replace('<link rel="stylesheet" href="fonts/fonts.css">', HEAD_EXTRA + '<link rel="stylesheet" href="fonts/fonts.css">', 1)
-    assert all(f'<script src="{n}"></script>' in html for n in ("typer.js", "app.js", "room.js"))
+    assert all(f'<script src="{n}"></script>' in html for n in ("typer.js", "app.js", "room.js", "battle.js"))
     html = html.replace('<script src="app.js"></script>', BEFORE_APP + '<script src="app.js"></script>' + AFTER_APP, 1)
     (OUT / "index.html").write_text(html, encoding="utf-8")
 
@@ -83,12 +83,12 @@ def main() -> None:
     version = h.hexdigest()[:12]
 
     # 给页面引用的文件和脚本之间的 import 盖上版本号
-    for ref in ('href="app.css"', 'src="typer.js"', 'src="app.js"', 'src="room.js"'):
+    for ref in ('href="app.css"', 'src="typer.js"', 'src="app.js"', 'src="room.js"', 'src="battle.js"'):
         assert html.count(ref) == 1, ref
         html = html.replace(ref, f'{ref[:-1]}?v={version}"')
     html = html.replace("__V__", version)
     (OUT / "index.html").write_text(html, encoding="utf-8")
-    versioned = ["app.css", "app.js", "typer.js", "room.js", "boot.js"]
+    versioned = ["app.css", "app.js", "typer.js", "room.js", "battle.js", "boot.js"]
     for f in [OUT / "boot.js", *sorted((OUT / "lib").glob("*.js"))]:
         text, _ = stamp_modules(f.read_text(encoding="utf-8"), version)
         f.write_text(text, encoding="utf-8")

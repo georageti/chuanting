@@ -441,7 +441,7 @@ input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent);
 .ch-mine__stats { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-5); margin-top: var(--s-3); color: var(--muted); }
 .ch-mine__stats b { color: var(--ink); font-weight: 600; }
 .ch-start { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-3) var(--s-4); }
-.ch-name { display: inline-flex; align-items: center; gap: var(--s-2); font-size: var(--t-small); color: var(--muted); }
+.ch-name { display: inline-flex; align-items: center; gap: var(--s-2); font-size: var(--t-small); color: var(--muted); white-space: nowrap; }
 .ch-name input { width: 11em; font-size: var(--t-body); }
 .ch-rules { flex-basis: 100%; margin: 0; font-size: var(--t-small); line-height: 1.7; }
 .ch-panel > .btn-row { margin-top: 0; }
@@ -464,7 +464,42 @@ input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent);
   .ch-panel, .ch-share { padding: var(--s-5); }
   .ch-row { gap: var(--s-3); padding-inline: var(--s-4); }
   .ch-row__acc { display: none; }
-  .ch-name, .ch-name input { width: 100%; }
+  .ch-name { width: 100%; }
+  .ch-name input { flex: 1; min-width: 0; width: auto; }
+}
+
+/* ---------------------------------------------------------------- 实时对战（battle.js） */
+#practice-battle .page-head .link--back { display: inline-block; margin-bottom: var(--s-3); }
+#practice-battle .page-head h1 { overflow-wrap: anywhere; }
+.bt-net { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-3); margin: 0 0 var(--s-4); padding: var(--s-3) var(--s-4);
+  border-radius: var(--r-sm); background: var(--tint); font-size: var(--t-small); }
+.bt-net.is-bad { background: color-mix(in oklab, var(--bad) 12%, transparent); color: var(--bad); }
+.bt-big { font: 600 112px/1 var(--font-display); text-align: center; color: var(--accent-text); }
+.bt-center { text-align: center; margin-top: var(--s-3); }
+.bt-row { gap: var(--s-4); }
+.bt-row.is-off .ch-row__name { opacity: .5; }
+.bt-row__s { min-width: 4.5em; text-align: right; font-size: var(--t-small); }
+.bt-row__nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.bt-row .chip { flex-shrink: 0; }
+/* 比赛中的一行：名字按本来的宽度，进度条占剩下的地方（窄屏上先缩进度条） */
+.bt-row--race .ch-row__name { flex: 0 1 auto; max-width: 55%; }
+.bt-row__bar { flex: 1 1 auto; min-width: 24px; }
+.race { display: none; }
+body.is-battle .race { display: block; margin: calc(-1 * var(--s-3)) 0 var(--s-4); }
+.race__list { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-4); }
+.race__p { display: flex; align-items: center; gap: var(--s-2); min-width: 0; flex: 1 1 9em; max-width: 16em; font-size: var(--t-label); }
+.race__p.is-off { opacity: .45; }
+.race__n { max-width: 6em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.race__p.is-me .race__n { color: var(--accent-text); font-weight: 600; }
+.race__bar { flex: 1; height: 4px; border-radius: 2px; background: var(--fill-3); overflow: hidden; }
+.race__bar i { display: block; height: 100%; background: var(--muted); transition: width 400ms var(--ease); }
+.race__p.is-me .race__bar i, .bt-row.is-me .race__bar i { background: var(--accent); }
+.race__p.is-done .race__bar i { background: var(--accent-text); }
+.race__c { min-width: 2em; text-align: right; color: var(--muted); }
+.race__note { margin: var(--s-2) 0 0; font-size: var(--t-small); color: var(--accent-text); }
+@media (max-width: 520px) {
+  .bt-big { font-size: 88px; }
+  .race__p { flex-basis: 7.5em; }
 }
 
 /* ---------------------------------------------------------------- 朦胧柔焦

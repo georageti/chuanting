@@ -88,6 +88,18 @@
 
 Mac 版也能发挑战和输入挑战码，邀请链接一样指向手机网页版。
 
+## 实时对战
+
+和挑战一样从生词本的一组词开房间，区别是大家**同时在线、一起开始**，拼的时候看得到彼此的进度。适合课堂上、宿舍里一起玩。
+
+1. **开房间**：生词本里每组右边点“开对战”，起个昵称就进了房间，你是房主。房间码和挑战用同一套（首页输入房间码、打开 `ting.chuanstudio.cn/?room=房间码` 都能进），一个房间最多 8 人，1 天后过期。
+2. **大厅**：朋友进来先填名字，再点“准备好了”（顺便打开手机的声音）。房主看得到谁准备好了，人齐了点“开始对战”；没准备的人也会一起开始，开始以后就不能再进人。房主掉线 15 秒，房主自动交给最早进来的人。
+3. **比赛**：倒计时 3.5 秒（这段时间里先把前 3 个词的读音下载好），各端按和服务器对过的时钟同时起跑。拼法和挑战一样：不能偷看，只能跳过。屏幕上方一排进度条是每个人拼到第几个。
+4. **结束**：全员拼完，或者第一个人拼完 60 秒后，统一公布名次（先比拼出来的词数，再比用时）。中途退出、掉线超过 60 秒的，按当时的进度算。没拼出来的词可以一键加进生词本。
+5. **断线**：手机切到后台、换网络断了会自动重连，拼过的词会补报给服务器，不会丢也不会重复算；刷新页面直接回到房间，接着拼。同一个人在另一个页面打开同一个房间，旧页面会断开，点“重新连接”可以抢回来。
+
+隐私和挑战一样：服务器只存题目、昵称和进度，1 天后删除。
+
 ## AI 来源
 
 | 选项 | 说明 |
@@ -110,7 +122,7 @@ chuanting/   后端（FastAPI）
   srs.py       FSRS-5（与川打 srs.js 同一套公式和参数）
   store.py     SQLite 和设置
   server.py    接口
-web/         网页（原生 JS，支持深色模式）；typer.js 是纯单词模式的拼写器和手机输入框；room.js 是房间码挑战
+web/         网页（原生 JS，支持深色模式）；typer.js 是纯单词模式的拼写器和手机输入框；room.js 是房间码挑战；battle.js 是实时对战
   fonts/       Funnel Display / Funnel Sans / DM Mono（本地，SIL OFL）
   icons/       taste-skill icons.mjs 下载的图标，来源见 icons-credits.json
 scripts/build_dict.py   把 ECDICT 预处理成 data/dict.sqlite
@@ -128,11 +140,13 @@ tests/test_sessions.py  练习范围、随机顺序、词数设置、分批完�
 tests/session-flow.test.js  浏览器练习状态流回归（加载/保存重试、跨批次和结束统计、纯单词评分、再练一遍）
 tests/typer.test.js     纯单词拼写器（重打、占位符、偷看、照着打）
 tests/challenge-flow.test.js  房间码挑战的前端流程（链接进大厅、拼写、跳过、交卷、重交、发起）
+tests/battle-flow.test.js     实时对战的前端流程（假的 WebSocket：进房间、对时、倒计时、起跑、补报、断线重连、被拒、刷新接着拼）
 room/        联机服务（Cloudflare Worker + Durable Object，SQLite 存储），域名 room.chuanstudio.cn
   src/challenge.js  校验、房间码、计分、排名（纯逻辑）
-  src/room.js       每个挑战一个 Durable Object，7 天后用定时器删掉
+  src/battle.js     实时对战的状态机、计分、排名、定时事件（纯逻辑）
+  src/room.js       每个房间一个 Durable Object：挑战存成绩；对战用 WebSocket（休眠接口），一个定时器排所有到期的事
   src/index.js      接口和跨域（只认 ting.chuanstudio.cn、github.io 和本机）
-  test/             纯逻辑单元测试；e2e.mjs 起本机 wrangler dev 走真实 HTTP（过期时间改成 8 秒）
+  test/             纯逻辑单元测试；e2e.mjs 起本机 wrangler dev 走真实 HTTP 和 WebSocket（过期时间、对战的各种等待都改短）
   step0/            V2 动工前的国内连通性测速页（Cloudflare 和 EdgeOne 对比），留作记录
 ```
 
@@ -176,7 +190,7 @@ npm run deploy          # 发布 Worker（需要先 npx wrangler login）
 npm run deploy:site     # 拼网站并发布到 EdgeOne（需要先 npx edgeone login）
 ```
 
-接口：`POST /api/challenges` 发起，`GET /api/challenges/:code` 查看排行榜，`POST /api/challenges/:code/start` 开始，`POST /api/challenges/:code/submit` 交卷。请求体不超过 64KB，昵称不超过 16 个字。把 `chuanting.roombase` 设成空字符串可以关掉网页里的挑战入口。
+接口：`POST /api/challenges` 发起（带 `kind: "battle"` 开的是实时对战），`GET /api/challenges/:code` 查看排行榜或对战状态，`POST /api/challenges/:code/start` 开始，`POST /api/challenges/:code/submit` 交卷，`GET /api/challenges/:code/ws?token=…&name=…` 实时对战的 WebSocket（消息格式见 `room/src/battle.js` 和 `web/battle.js`）。请求体不超过 64KB，昵称不超过 16 个字。把 `chuanting.roombase` 设成空字符串可以关掉网页里的挑战和对战入口。
 
 ## 界面设计
 
