@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as B from '../src/battle.js';
-import { cleanWords } from '../src/challenge.js';
+import { cleanWords } from '../src/common.js';
 
 const cfg = B.config({});
 const WORDS = cleanWords([{ key: 'apple' }, { key: 'make up for' }, { key: 'banana' }]);
@@ -310,4 +310,82 @@ test('消息校验：不在房间里、看不懂的消息、结束后再交都�
   const env = B.config({ BATTLE_GRACE_MS: '500', BATTLE_HOST_MS: 'x' });
   assert.equal(env.grace, 500);
   assert.equal(env.hostGrace, B.DEFAULTS.hostGrace, '不是数字的用默认值');
+});
+
+test('题目来源：词库要有合法的编号、种子和位置；不是词库就当生词本', () => {
+  assert.deepEqual(B.cleanSrc(undefined), { type: 'book' });
+  assert.deepEqual(B.cleanSrc({ type: 'book', id: 'x' }), { type: 'book' });
+  assert.deepEqual(B.cleanSrc({ type: 'list', id: 'ecdict-cet4', name: ' 四级 ', seed: 123.9, cursor: '20' }),
+    { type: 'list', id: 'ecdict-cet4', name: '四级', seed: 123, cursor: 20 });
+  assert.equal(B.cleanSrc({ type: 'list', id: 'kb-sat', seed: 0 }).name, 'kb-sat', '没名字用编号');
+  for (const bad of [{ id: '../x', seed: 1 }, { id: 'a', seed: -1 }, { id: 'a', seed: 2 ** 32 }, { id: 'a' }, { id: 'a', seed: 1, cursor: -5 }]) {
+    assert.throws(() => B.cleanSrc({ type: 'list', ...bad }), /词库不对/, JSON.stringify(bad));
+  }
+});
+
+test('词库对战：每局考发来的全部词；开赛后位置往后挪；种子和位置只给房主；再来一局等房主发新词', () => {
+  const src = { type: 'list', id: 'ecdict-cet4', name: '四级', seed: 42, cursor: 0 };
+  const first = cleanWords(Array.from({ length: 20 }, (_, i) => ({ key: `w${i}` })));
+  const m = B.newBattle({ code: 'K7M2QX', title: '四级', creator: '老张', token: tok('a'), words: first, now: 0, ttl: B.BATTLE_TTL, src });
+  B.join(m, { token: tok('a'), name: 'a', now: 0 }, cfg);
+  B.join(m, { token: tok('b'), name: 'b', now: 1 }, cfg);
+  assert.equal(B.perOf(m), 20, '词库对战每局就考发来的这些');
+  assert.deepEqual(B.snapshot(m, tok('a'), 2, cfg).src, { type: 'list', id: 'ecdict-cet4', name: '四级', seed: 42, cursor: 0, stale: false });
+  assert.deepEqual(B.snapshot(m, tok('b'), 2, cfg).src, { type: 'list', id: 'ecdict-cet4', name: '四级' }, '别人看不到种子');
+  assert.deepEqual(B.summary(m).src, { type: 'list', id: 'ecdict-cet4', name: '四级' });
+  // 房主把词数改成 10：浏览器从同一个位置重新取 10 个发过来
+  const ten = first.slice(0, 10);
+  assert.equal(B.handle(m, tok('b'), { t: 'pool', words: ten }, 3, cfg).error, '只有房主能换题');
+  assert.equal(B.handle(m, tok('a'), { t: 'pool', words: ten, src: { ...src } }, 3, cfg).changed, true);
+  assert.deepEqual([B.perOf(m), B.snapshot(m, tok('b'), 4, cfg).count], [10, 10]);
+  B.handle(m, tok('a'), { t: 'start' }, 5, cfg);
+  assert.deepEqual(m.words.map((w) => w.key), ten.map((w) => w.key), '第一局按发来的顺序');
+  assert.equal(m.src.cursor, 10, '开赛后位置往后挪 10 个');
+  assert.equal(B.handle(m, tok('a'), { t: 'pool', words: first }, 6, cfg).changed, undefined, '开赛后不能换题');
+  // 打完，再来一局：标成等新词；房主发来下一批，开赛后接着挪
+  B.tick(m, m.startAt, cfg);
+  for (const t of [tok('a'), tok('b')]) B.handle(m, t, { t: 'quit' }, m.startAt + 10, cfg);
+  B.tick(m, m.startAt + 10, cfg);
+  assert.equal(m.state, 'finished');
+  B.handle(m, tok('a'), { t: 'again' }, m.startAt + 20, cfg);
+  assert.equal(B.snapshot(m, tok('a'), m.startAt + 21, cfg).src.stale, true);
+  const next = cleanWords(Array.from({ length: 10 }, (_, i) => ({ key: `n${i}` })));
+  B.handle(m, tok('a'), { t: 'pool', words: next, src: { ...src, cursor: 10 } }, m.startAt + 22, cfg);
+  assert.equal(B.snapshot(m, tok('a'), m.startAt + 23, cfg).src.stale, false);
+  B.handle(m, tok('a'), { t: 'start' }, m.startAt + 30, cfg);
+  assert.deepEqual(m.words.map((w) => w.key).sort(), next.map((w) => w.key).sort());
+  assert.equal(m.src.cursor, 20);
+  // 再来一局但房主没发新词就开始：用上一局的词换个顺序，位置不挪
+  B.tick(m, m.startAt, cfg);
+  for (const t of [tok('a'), tok('b')]) B.handle(m, t, { t: 'quit' }, m.startAt + 10, cfg);
+  B.tick(m, m.startAt + 10, cfg);
+  B.handle(m, tok('a'), { t: 'again' }, m.startAt + 20, cfg);
+  B.handle(m, tok('a'), { t: 'start' }, m.startAt + 30, cfg);
+  assert.deepEqual(m.words.map((w) => w.key).sort(), next.map((w) => w.key).sort());
+  assert.equal(m.src.cursor, 20, '用的是旧词，位置不挪');
+});
+
+test('换题：坏词和坏的来源报错不改房间；换成生词本时每局词数夹到题库大小；能改标题', () => {
+  const m = room(0);
+  B.join(m, { token: tok('a'), name: 'a', now: 0 }, cfg);
+  assert.equal(B.handle(m, tok('a'), { t: 'pool', words: [{ key: '<x>' }] }, 1, cfg).error, '“<x>”不能用来出题');
+  assert.equal(B.handle(m, tok('a'), { t: 'pool', words: [] }, 1, cfg).error, '至少要有 1 个词');
+  assert.match(B.handle(m, tok('a'), { t: 'pool', words: WORDS, src: { type: 'list', id: '!!' } }, 1, cfg).error, /词库不对/);
+  assert.deepEqual(m.pool.map((w) => w.key), WORDS.map((w) => w.key), '出错时房间没变');
+  const pool = Array.from({ length: 30 }, (_, i) => ({ key: `w${i}` }));
+  assert.equal(B.handle(m, tok('a'), { t: 'pool', words: pool, per: 50, title: ' 第二单元 ' }, 2, cfg).changed, true);
+  assert.deepEqual([B.perOf(m), B.poolOf(m).length, m.title, m.src.type], [30, 30, '第二单元', 'book']);
+  B.handle(m, tok('a'), { t: 'pool', words: pool.slice(0, 5) }, 3, cfg);
+  assert.equal(B.perOf(m), 5);
+});
+
+
+test('开房时选每局几个词：生词本出题按选的抽（夹到 1 到词数之间），没选就是 10 个；词库对战不管这个数', () => {
+  const pool = Array.from({ length: 40 }, (_, i) => ({ key: `w${i}` }));
+  const make = (per, src) => B.newBattle({ code: 'K7M2QX', title: 'T', creator: '老张', token: tok('a'), words: pool, now: 0, ttl: B.BATTLE_TTL, per, src });
+  assert.equal(B.perOf(make(20)), 20);
+  assert.equal(B.perOf(make(undefined)), 10);
+  assert.equal(B.perOf(make(500)), 40);
+  assert.equal(B.perOf(make(0)), 1);
+  assert.equal(B.perOf(make(5, { type: 'list', id: 'ecdict-cet4', name: '四级', seed: 1, cursor: 0 })), 40);
 });

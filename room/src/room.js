@@ -1,22 +1,24 @@
-// 一个房间一个 Durable Object（SQLite 后端，免费版只能用这种）。两种房间，共用一套房间码：
-// - challenge（V2 房间码挑战）：异步，大家各自拼完交卷。存 meta（题目、发起人、过期时间）和 a:<身份令牌>（每个人的开始时间和成绩）；
-// - battle（V3 实时对战）：WebSocket 连进来一起比。整个房间（含选手）存在 meta 里，规则和状态机在 battle.js。
+// 一个房间一个 Durable Object（SQLite 后端，免费版只能用这种）。房间都是实时对战（kind: battle）：
+// WebSocket 连进来一起比，整个房间（含选手）存在 meta 里，规则和状态机在 battle.js。
+// 原来的房间码挑战（kind: challenge）2026-12-05 下线了：还没过期的旧挑战房间打开时说“已下线”，到期照样自动删掉。
 // WebSocket 用休眠接口（acceptWebSocket）：没人说话时对象可以休眠、不计费；客户端的 "ping" 由运行时直接回 "pong"。
 // 每个对象同一时间只能有一个 alarm，所以“该做的事”统一由 #schedule() 排：每次唤醒先处理所有到期的事，再把 alarm 设到剩下最早的那个。
 import { DurableObject } from 'cloudflare:workers';
-import * as C from './challenge.js';
+import * as C from './common.js';
 import * as B from './battle.js';
 
 const gone = () => ({ status: 404, error: '这个房间不存在，或者已经过期了' });
+export const RETIRED = '挑战已经下线了，现在只有实时对战。可以开一个对战房间，把房间码发给朋友';
 const OPEN = 1;
 const RATE = 20;
+// 一条消息最长多少字：房主换题时整局的词一起发（最多 100 个，带音标和释义大约 8 KB），留足余量
+const MAX_MSG = 32 * 1024;
 // 关闭连接的代码：4000 在别的页面打开了；4003 进不去（满了、已经开始）；4004 房间没了
 const CLOSE = { replaced: 4000, refused: 4003, gone: 4004 };
 
 function publicMeta(m) {
-  const base = { code: m.code, kind: m.kind, title: m.title, creator: m.creator, count: m.words.length,
-    createdAt: m.createdAt, expireAt: m.expireAt };
-  return m.kind === 'battle' ? { ...base, ...B.summary(m) } : base;
+  return { code: m.code, kind: m.kind, title: m.title, creator: m.creator, count: m.words.length,
+    createdAt: m.createdAt, expireAt: m.expireAt, ...B.summary(m) };
 }
 
 // RPC 调用里抛的错误到了 Worker 那边会丢掉类型，所以在这里就转成 {status, error}
@@ -41,10 +43,6 @@ export class RoomDO extends DurableObject {
     return m || null;
   }
 
-  async #attempts() {
-    return [...(await this.ctx.storage.list({ prefix: 'a:' })).values()];
-  }
-
   async #wipe() {
     for (const ws of this.ctx.getWebSockets()) { try { ws.close(CLOSE.gone, '房间已经过期'); } catch { /* 已经断了 */ } }
     await this.ctx.storage.deleteAlarm();
@@ -52,7 +50,7 @@ export class RoomDO extends DurableObject {
   }
 
   async #schedule(m) {
-    const at = m.kind === 'battle' ? B.nextAt(m, this.cfg) : m.expireAt;
+    const at = m.kind === 'battle' ? B.nextAt(m, this.cfg) : m.expireAt; // 下线前开的挑战房间：只等到期删掉
     // 设 alarm 也算一次写入：时间没变就不重设。比赛中报一个词原来要写两次（房间 + alarm），现在一次
     if ((await this.ctx.storage.getAlarm()) !== at) await this.ctx.storage.setAlarm(at);
   }
@@ -87,11 +85,9 @@ export class RoomDO extends DurableObject {
   }
 
   // ---------- RPC 方法（给 Worker 调，必须是类上的普通方法） ----------
-  create({ code, kind, title, creator, words, token, ttl }) { return safe(async () => {
-    if (await this.#meta()) return { status: 409, error: '房间码已被占用' };
-    const now = Date.now();
-    const m = kind === 'battle' ? B.newBattle({ code, title, creator, token, words, now, ttl })
-      : { kind: 'challenge', code, title, creator, creatorToken: token, words, createdAt: now, expireAt: now + ttl };
+  create({ code, title, creator, words, token, ttl, src, per }) { return safe(async () => {
+    if (await this.ctx.storage.get('meta')) return { status: 409, error: '房间码已被占用' };
+    const m = B.newBattle({ code, title, creator, token, words, now: Date.now(), ttl, src, per });
     await this.#commit(m);
     return { status: 201, body: publicMeta(m) };
   }); }
@@ -99,43 +95,9 @@ export class RoomDO extends DurableObject {
   info(token) { return safe(async () => {
     const m = await this.#meta();
     if (!m) return gone();
-    // 对战：告诉前端“你是不是已经在房间里了”（刷新页面后直接连回去，不用再填名字）
-    if (m.kind === 'battle') return { status: 200, body: { ...publicMeta(m), joined: !!(token && m.players[token]) } };
-    return { status: 200, body: { ...publicMeta(m), ...C.board(await this.#attempts(), token, m) } };
-  }); }
-
-  /** 挑战开始：服务器记下开始时间。交过卷的直接返回成绩；开始了没交卷的（刷新了页面）沿用原来的开始时间 */
-  start({ token, name }) { return safe(async () => {
-    const m = await this.#meta();
-    if (!m) return gone();
-    if (m.kind === 'battle') return { status: 409, error: '这是实时对战，进房间和大家一起开始' };
-    const key = `a:${token}`;
-    let a = await this.ctx.storage.get(key);
-    if (a?.result) return { status: 200, body: { ...publicMeta(m), already: true, ...C.board(await this.#attempts(), token, m) } };
-    if (!a) {
-      const all = await this.#attempts();
-      if (all.length >= C.LIMITS.players) return { status: 403, error: '这个挑战的人数已满' };
-      a = { token, name: C.uniqueName(name, all.map((x) => x.name)), startedAt: Date.now(), result: null, finishedAt: null };
-      await this.ctx.storage.put(key, a);
-    }
-    return { status: 200, body: { ...publicMeta(m), words: m.words, name: a.name, startedAt: a.startedAt, now: Date.now() } };
-  }); }
-
-  /** 挑战交卷：用时 = 现在 − 开始时间（都是服务器时间）。只收第一次，重复交卷返回第一次的成绩 */
-  submit({ token, results, keys }) { return safe(async () => {
-    const m = await this.#meta();
-    if (!m) return gone();
-    if (m.kind === 'battle') return { status: 409, error: '这是实时对战，不用交卷' };
-    const key = `a:${token}`;
-    const a = await this.ctx.storage.get(key);
-    if (!a) return { status: 409, error: '还没开始这个挑战' };
-    if (!a.result) {
-      const now = Date.now();
-      a.result = C.score(m.words, results, keys, now - a.startedAt);
-      a.finishedAt = now;
-      await this.ctx.storage.put(key, a);
-    }
-    return { status: 200, body: { ...publicMeta(m), ...C.board(await this.#attempts(), token, m) } };
+    if (m.kind !== 'battle') return { status: 410, error: RETIRED };
+    // 告诉前端“你是不是已经在房间里了”（刷新页面后直接连回去，不用再填名字）
+    return { status: 200, body: { ...publicMeta(m), joined: !!(token && m.players[token]) } };
   }); }
 
   // ---------- 实时对战：WebSocket ----------
@@ -156,7 +118,7 @@ export class RoomDO extends DurableObject {
       return new Response(null, { status: 101, webSocket: client });
     };
     if (!m) return refuse(gone().error, CLOSE.gone);
-    if (m.kind !== 'battle') return refuse('这是挑战，不是实时对战', CLOSE.refused);
+    if (m.kind !== 'battle') return refuse(RETIRED, CLOSE.refused);
     const now = Date.now();
     B.tick(m, now, this.cfg);
     try { B.join(m, { token, name, now }, this.cfg); } catch (e) {
@@ -184,7 +146,7 @@ export class RoomDO extends DurableObject {
   }
 
   async webSocketMessage(ws, raw) {
-    if (typeof raw !== 'string' || raw.length > 4096 || this.#tooFast(ws)) return;
+    if (typeof raw !== 'string' || raw.length > MAX_MSG || this.#tooFast(ws)) return;
     let msg;
     try { msg = JSON.parse(raw); } catch { return; }
     // 对时：客户端发本地时间 c，服务器带上自己的时间 s 原样回去，客户端用来估算时钟差

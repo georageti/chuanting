@@ -8,3 +8,4 @@ dist/
 data/raw/ecdict.csv
 data/raw/*.part
 data/dict.sqlite
+data/raw/english-vocabulary-*/

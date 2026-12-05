@@ -8,7 +8,7 @@ const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 // 手机网页版（mobile/）没有服务器：页面先放一个 window.CHUANTING_READY，本地接口装好后用 window.CHUANTING.api 处理
 const LOCAL = typeof window !== "undefined" && !!window.CHUANTING_LOCAL;
-// 联机（V2 房间码挑战在 room.js，V3 实时对战在 battle.js）：接口是 Cloudflare 上的 Worker，网页在别的域名，跨域调用；为空时不显示联机入口。
+// 联机对战（开房面板和房间码在 room.js，比赛在 battle.js）：接口是 Cloudflare 上的 Worker，网页在别的域名，跨域调用；为空时不显示联机入口。
 // 本机调试：浏览器控制台里 localStorage.setItem('chuanting.roombase', 'http://127.0.0.1:8788') 指向 wrangler dev。
 const ROOM_BASE = (() => { try { return localStorage.getItem('chuanting.roombase') ?? 'https://room.chuanstudio.cn'; } catch { return 'https://room.chuanstudio.cn'; } })();
 const SITE_BASE = 'https://ting.chuanstudio.cn'; // 手机网页版的正式地址（EdgeOne），邀请链接用它
@@ -312,12 +312,13 @@ async function startSession(mode, keys, drill = DRILL) {
         : drill === 'word' && keys ? '这里都是整句，纯单词模式不练整句' : '没有可练的词，可以去生词本选词练习');
     }
     Object.assign(P, { cards: [], i: 0, cur: null, results: [], keys: plan.keys, offset: 0,
-      total: plan.total, skipped: [], mode: plan.readMode || 'cloze', drill: plan.drill || drill, challenge: null });
+      total: plan.total, skipped: [], mode: plan.readMode || 'cloze', drill: plan.drill || drill, battle: null });
     await prepareThrough(0, token);
     if (token !== P.token) return;
     showTab('practice');
     $('#practice-home').hidden = true;
     $('#practice-done').hidden = true;
+    $('#practice-setup').hidden = true; // 开房面板开着的时候去生词本点了“练这组”
     $('#practice-run').hidden = false;
     document.body.classList.add('is-focus');
     document.body.classList.toggle('is-word', P.drill === 'word');
@@ -340,7 +341,7 @@ function showCard() {
   P.cur = { card: c, mistakes: 0, peeked: false, hinted: false, done: false,
     typer: word ? new WordTyper(c.key, { phrase: c.kind !== 'word' }) : null };
   $('#bar').style.width = `${(P.results.length / P.total) * 100}%`;
-  $('#count').textContent = P.challenge ? challengeCount()
+  $('#count').textContent = P.battle ? battleCount()
     : `${P.i + 1} / ${P.total}${P.skipped.length ? ` · ${P.skipped.length} 个暂无法出题` : ''}`;
   $('#next').disabled = false;
   $('#known-btn').disabled = false;
@@ -357,9 +358,9 @@ function showCard() {
   $$('.tools .tool').forEach((b) => { b.classList.remove('on'); b.setAttribute('aria-pressed', 'false'); });
   $('#show-text').hidden = isSentence || word; // 整句听写时“显示句子”等于看答案，不提供
   $('#show-first').hidden = word;
-  $('#peek').hidden = !word || !!P.challenge; // 挑战里不能偷看
-  $('#known-btn').hidden = !!P.challenge;
-  $('#give-up').innerHTML = `${P.challenge ? '跳过这个词' : '不会，看答案'} <kbd>⇧</kbd><kbd>↵</kbd>`;
+  $('#peek').hidden = !word || !!P.battle; // 对战里不能偷看
+  $('#known-btn').hidden = !!P.battle;
+  $('#give-up').innerHTML = `${P.battle ? '跳过这个词' : '不会，看答案'} <kbd>⇧</kbd><kbd>↵</kbd>`;
   $('#answer-form').hidden = word;
   $('#typer-box').hidden = !word;
   $('#ime-tip').hidden = true;
@@ -400,7 +401,7 @@ function showWordCard(c) {
   $('#show-zh').setAttribute('aria-pressed', String(zh));
   const n = P.cur.typer.length;
   $('#typer').setAttribute('aria-label', `${n} 个字母`);
-  $('#keys').innerHTML = TOUCH ? '' : P.challenge ? '<kbd>⇧</kbd><kbd>↵</kbd> 跳过　<kbd>Esc</kbd> 重听'
+  $('#keys').innerHTML = TOUCH ? '' : P.battle ? '<kbd>⇧</kbd><kbd>↵</kbd> 跳过　<kbd>Esc</kbd> 重听'
     : '<kbd>Tab</kbd> 偷看　<kbd>⇧</kbd><kbd>↵</kbd> 不会　<kbd>Esc</kbd> 重听';
   $('#feedback').innerHTML = '';
   $('#reveal').hidden = true;
@@ -431,7 +432,7 @@ function typeChar(ch) {
   const copying = st.typer.revealed;
   const r = st.typer.input(ch);
   if (r === 'skip' || r === 'idle') return;
-  if (P.challenge && !copying) { P.challenge.keyTotal++; if (r !== 'wrong') P.challenge.keyOk++; }
+  if (P.battle && !copying) { P.battle.keyTotal++; if (r !== 'wrong') P.battle.keyOk++; }
   $('#ime-tip').hidden = true;
   if (r === 'wrong') {
     // 红字闪 0.3 秒，期间不收键，免得接着打的字母落到重打的位置上；照着打的时候不重打，也就不用停
@@ -463,7 +464,7 @@ function revealTyper(st, msg) {
 
 function peekTyper() {
   const st = P.cur;
-  if (P.challenge || !st?.typer || st.done || !st.typer.peek()) return;
+  if (P.battle || !st?.typer || st.done || !st.typer.peek()) return;
   renderTyper();
   setTimeout(() => { if (P.cur === st && st.typer.peeking) { st.typer.unpeek(); renderTyper(); } }, 1500);
   TypeInput.focus();
@@ -498,7 +499,7 @@ $('#answer').addEventListener('keydown', (e) => {
 function giveUp() {
   const st = P.cur;
   if (!st || st.done) return;
-  if (st.typer && P.challenge) {
+  if (st.typer && P.battle) {
     if (st.typer.revealed) return; // 错满 3 次后要照着打完
     st.typer.reveal();
     st.skipped = st.peeked = true;
@@ -586,7 +587,7 @@ async function finish(correct) {
   }
   $('#feedback').innerHTML = word
     ? (correct ? `<span class="ok">拼对了${st.mistakes ? `，错了 ${st.mistakes} 次` : ''}${st.hinted ? '，偷看过' : ''}</span>`
-      : P.challenge ? `<span class="bad">${st.skipped ? '跳过了' : '没拼出来'}，这个词不算完成</span>`
+      : P.battle ? `<span class="bad">${st.skipped ? '跳过了' : '没拼出来'}，这个词不算完成</span>`
       : '<span class="bad">这次没拼出来，明天会再练</span>')
     : correct
       ? `<span class="ok">${c.kind === 'sentence' ? '听写对了' : '拼对了'}${st.mistakes ? `，错了 ${st.mistakes} 次` : ''}</span>`
@@ -609,8 +610,8 @@ async function finish(correct) {
   $('#known-btn').disabled = true;
   $('#next').textContent = '正在保存…';
   try {
-    // 挑战里的词不一定在自己的生词本里，不写复习记录，只记下来交卷用
-    const r = P.challenge ? challengeRecord(st, correct)
+    // 对战里的词不一定在自己的生词本里，不写复习记录，只报给联机服务器
+    const r = P.battle ? battleRecord(st, correct)
       : await api('/api/review', { json: { key: c.key, ctxId: c.ctxId, mistakes: st.mistakes, peeked: st.peeked, hinted: st.hinted } });
     if (token !== P.token) return;
     P.results.push({ key: c.key, correct, grade: r.grade, due: r.state.due });
@@ -652,7 +653,7 @@ async function nextCard() {
 const REDO = { keys: [], miss: [], drill: 'context' };
 
 function showDone() {
-  if (P.challenge) return challengeDone();
+  if (P.battle) return battleRunEnd('done');
   $('#practice-run').hidden = true;
   $('#practice-done').hidden = false;
   $('#practice-done h1').textContent = P.skipped.length ? '本轮练习已结束' : '这一轮练完了';
@@ -676,7 +677,7 @@ $('#play').addEventListener('click', () => P.cur && Audio_.playCloze(P.cur.card)
 $('#slow').addEventListener('click', () => P.cur && Audio_.playCloze(P.cur.card, true));
 $('#give-up').addEventListener('click', giveUp);
 $('#quit').addEventListener('click', () => {
-  if (P.challenge) return challengeQuit();
+  if (P.battle) return battleQuit();
   P.token++; P.busy = false; P.cur = null; loading(false); Audio_.stop();
   document.body.classList.remove('is-focus', 'is-word');
   TypeInput.blur();
@@ -1233,8 +1234,8 @@ function renderWords() {
       + (g.items.length ? `<div class="w-group__acts"><span class="w-group__set"><span class="muted">练这组</span>`
         + `<button class="text-btn" data-drill-g="${gi}" data-drill="context">语境句</button>`
         + `<button class="text-btn" data-drill-g="${gi}" data-drill="word">纯单词</button></span>`
-        + (ROOM_BASE ? `<span class="w-group__set"><button class="text-btn text-btn--accent" data-challenge-g="${gi}">发挑战</button>`
-          + `<button class="text-btn text-btn--accent" data-battle-g="${gi}">开对战</button></span>` : '') + '</div>' : '')
+        + (ROOM_BASE ? `<span class="w-group__set"><button class="text-btn text-btn--accent" data-battle-g="${gi}">开对战</button></span>` : '')
+        + '</div>' : '')
       + '</div>';
   };
   // 改名、删除放在这个分组显示出来的第一个小组下面（切成几个小组时只放一次）
@@ -1268,8 +1269,10 @@ function renderWords() {
   $$('[data-drill-g]').forEach((b) => b.addEventListener('click', () => {
     startSession('all', WORD_GROUPS[+b.dataset.drillG].items.map((w) => w.key), b.dataset.drill);
   }));
-  $$('[data-challenge-g]').forEach((b) => b.addEventListener('click', () => createChallenge(WORD_GROUPS[+b.dataset.challengeG])));
-  $$('[data-battle-g]').forEach((b) => b.addEventListener('click', () => createChallenge(WORD_GROUPS[+b.dataset.battleG], 'battle')));
+  $$('[data-battle-g]').forEach((b) => b.addEventListener('click', () => {
+    const g = WORD_GROUPS[+b.dataset.battleG];
+    openSetup({ book: { label: g.label, items: g.items } });
+  }));
   $$('[data-sel-g]').forEach((c) => c.addEventListener('change', () => {
     const g = WORD_GROUPS[+c.dataset.selG];
     for (const w of g.items) { if (c.checked) selAdd(w.key, g.gid); else WSEL.delete(w.key); }
@@ -1395,13 +1398,13 @@ $$('[data-sel-drill]').forEach((b) => b.addEventListener('click', () => {
   const keys = [...WSEL.keys()];
   if (keys.length) startSession('all', keys, b.dataset.selDrill);
 }));
-// 多选的词直接发挑战 / 开对战：按勾选的先后出题，整句不算；发起成功就退出多选
-$$('[data-sel-room]').forEach((b) => b.addEventListener('click', async () => {
+// 多选的词开对战：打开开房面板，题目就是勾选的词（按勾选的先后，整句不算）；房间开好了就退出多选
+$$('[data-sel-room]').forEach((b) => b.addEventListener('click', () => {
   const byKey = new Map(WORDS.map((w) => [w.key, w]));
   const items = [...WSEL.keys()].map((k) => byKey.get(k)).filter(Boolean);
   if (!items.length) return;
-  const n = Math.min(100, items.filter((w) => w.kind !== 'sentence').length);
-  if (await createChallenge({ label: `挑出来的 ${n} 个词`, items, picked: true }, b.dataset.selRoom)) setSelecting(false);
+  const n = items.filter((w) => w.kind !== 'sentence').length;
+  openSetup({ book: { label: `挑出来的 ${n} 个词`, items }, onDone: () => setSelecting(false) });
 }));
 $('#w-fold-all').addEventListener('click', () => {
   const mode = $('#w-group').value;

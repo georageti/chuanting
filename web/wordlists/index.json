@@ -1,0 +1,155 @@
+{
+ "groups": [
+  {
+   "id": "ecdict",
+   "name": "考试大纲",
+   "source": "ECDICT",
+   "repo": "skywind3000/ECDICT",
+   "license": "MIT"
+  },
+  {
+   "id": "kb",
+   "name": "词书",
+   "source": "english-vocabulary",
+   "repo": "KyleBing/english-vocabulary",
+   "license": "BSD-3-Clause"
+  }
+ ],
+ "lists": [
+  {
+   "id": "ecdict-zk",
+   "name": "中考",
+   "group": "ecdict",
+   "count": 1552,
+   "file": "ecdict-zk.json",
+   "bytes": 59802,
+   "hash": "c314559f0d"
+  },
+  {
+   "id": "ecdict-gk",
+   "name": "高考",
+   "group": "ecdict",
+   "count": 3576,
+   "file": "ecdict-gk.json",
+   "bytes": 147722,
+   "hash": "088205748d"
+  },
+  {
+   "id": "ecdict-cet4",
+   "name": "四级",
+   "group": "ecdict",
+   "count": 3812,
+   "file": "ecdict-cet4.json",
+   "bytes": 163739,
+   "hash": "464d417165"
+  },
+  {
+   "id": "ecdict-cet6",
+   "name": "六级",
+   "group": "ecdict",
+   "count": 5365,
+   "file": "ecdict-cet6.json",
+   "bytes": 237717,
+   "hash": "7b6b346781"
+  },
+  {
+   "id": "ecdict-ky",
+   "name": "考研",
+   "group": "ecdict",
+   "count": 4782,
+   "file": "ecdict-ky.json",
+   "bytes": 207417,
+   "hash": "e370287fbf"
+  },
+  {
+   "id": "ecdict-ielts",
+   "name": "雅思",
+   "group": "ecdict",
+   "count": 4958,
+   "file": "ecdict-ielts.json",
+   "bytes": 222256,
+   "hash": "7c2caff365"
+  },
+  {
+   "id": "ecdict-toefl",
+   "name": "托福",
+   "group": "ecdict",
+   "count": 6922,
+   "file": "ecdict-toefl.json",
+   "bytes": 321468,
+   "hash": "f70d15b935"
+  },
+  {
+   "id": "ecdict-gre",
+   "name": "GRE",
+   "group": "ecdict",
+   "count": 7464,
+   "file": "ecdict-gre.json",
+   "bytes": 352957,
+   "hash": "ee3efd39ea"
+  },
+  {
+   "id": "kb-junior",
+   "name": "初中",
+   "group": "kb",
+   "count": 1982,
+   "file": "kb-junior.json",
+   "bytes": 81460,
+   "hash": "112de9579e"
+  },
+  {
+   "id": "kb-senior",
+   "name": "高中",
+   "group": "kb",
+   "count": 3734,
+   "file": "kb-senior.json",
+   "bytes": 159730,
+   "hash": "ab1a3f9d9e"
+  },
+  {
+   "id": "kb-cet4",
+   "name": "四级",
+   "group": "kb",
+   "count": 4543,
+   "file": "kb-cet4.json",
+   "bytes": 186341,
+   "hash": "44ebbe73aa"
+  },
+  {
+   "id": "kb-cet6",
+   "name": "六级",
+   "group": "kb",
+   "count": 3991,
+   "file": "kb-cet6.json",
+   "bytes": 172583,
+   "hash": "0b549de59c"
+  },
+  {
+   "id": "kb-ky",
+   "name": "考研",
+   "group": "kb",
+   "count": 5044,
+   "file": "kb-ky.json",
+   "bytes": 222598,
+   "hash": "2ad127142a"
+  },
+  {
+   "id": "kb-toefl",
+   "name": "托福",
+   "group": "kb",
+   "count": 10363,
+   "file": "kb-toefl.json",
+   "bytes": 463808,
+   "hash": "ec771fd58d"
+  },
+  {
+   "id": "kb-sat",
+   "name": "SAT",
+   "group": "kb",
+   "count": 4462,
+   "file": "kb-sat.json",
+   "bytes": 222386,
+   "hash": "1eb4433166"
+  }
+ ]
+}

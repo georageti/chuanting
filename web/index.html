@@ -86,7 +86,8 @@
         </button>
       </div>
       <form class="join" id="join-form" autocomplete="off" hidden>
-        <label for="join-code"><i data-i="keyboard"></i>朋友发来了挑战或对战？</label>
+        <button type="button" class="text-btn text-btn--accent" id="room-new"><i data-i="users"></i>开对战房间</button>
+        <span class="join__or">朋友开了房间？</span>
         <input id="join-code" maxlength="9" placeholder="输入 6 位房间码" autocapitalize="characters" autocorrect="off" spellcheck="false" aria-label="房间码">
         <button class="text-btn">进入</button>
       </form>
@@ -158,43 +159,31 @@
       </div>
     </div>
 
-    <!-- 房间码挑战（V2）：大厅 / 成绩 / 排行榜。逻辑在 room.js -->
-    <div id="practice-challenge" hidden>
+    <!-- 开对战房间：题目从词库或生词本来，每局几个词自己定。逻辑在 room.js -->
+    <div id="practice-setup" hidden>
       <header class="page-head">
-        <button class="link link--back" id="ch-leave">回到川听</button>
-        <h1 id="ch-title">挑战</h1>
-        <p class="muted" id="ch-sub"></p>
+        <button class="link link--back" id="su-back">回到川听</button>
+        <h1>开对战房间</h1>
+        <p class="muted">开好后把房间码发给朋友，大家同时在线，听同一组词，比谁拼得又快又准。</p>
       </header>
-      <div class="ui-panel ch-panel">
-        <div id="ch-mine" class="ch-mine"></div>
-        <div id="ch-start-box" class="ch-start" hidden>
-          <label class="ch-name">你的名字 <input id="ch-name" maxlength="16" placeholder="让朋友认出你" autocomplete="nickname"></label>
-          <button class="btn btn--primary" id="ch-start">开始挑战<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></button>
-          <p class="muted ch-rules">听读音拼单词，计时从点“开始”算起。不能偷看，不会的可以跳过（算没拼出来）；错 3 次会显示答案，照着打完也算没拼出来。每人只算第一次。</p>
+      <div class="ui-panel ch-panel su-panel">
+        <div class="su-row"><span class="su-k">题目</span>
+          <div class="seg" id="su-src" role="group" aria-label="题目从哪来"><button data-src="list" class="on" aria-pressed="true">词库</button><button data-src="book" aria-pressed="false">我的生词本</button></div></div>
+        <div class="su-lists" id="su-lists"></div>
+        <div class="su-book" id="su-book" hidden>
+          <label class="su-sel"><span class="sr">从生词本的哪部分出题</span><select id="su-book-pick"></select></label>
+          <p class="muted" id="su-book-tip"></p>
         </div>
-        <div id="ch-after" class="btn-row" hidden>
-          <button class="btn btn--primary" id="ch-add-wrong" hidden>把没拼出来的加进生词本</button>
-          <button class="btn btn--secondary" id="ch-refresh">刷新排名</button>
+        <div class="su-row"><span class="su-k">每局几个词</span>
+          <div class="seg" id="su-n" role="group" aria-label="每局几个词"></div>
+          <input id="su-n-custom" class="su-n-custom" type="number" min="1" max="100" inputmode="numeric" aria-label="自己填每局几个词（1 到 100）" hidden></div>
+        <div class="ch-start su-go">
+          <label class="ch-name">你的名字 <input id="su-name" maxlength="16" placeholder="让朋友认出你" autocomplete="nickname"></label>
+          <button class="btn btn--primary" id="su-go">开房间<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></button>
+          <p class="muted ch-rules" id="su-sum"></p>
         </div>
-        <p class="ch-wx" id="ch-wx" hidden>在微信里也能玩，但这里的生词本和手机浏览器里的不互通。想把词存下来，点右上角“…”→“在浏览器打开”。</p>
       </div>
-      <div class="ui-panel ch-hard" id="ch-hard" hidden>
-        <div class="ch-share__k">大家最常错的词 <span id="ch-hard-sub"></span></div>
-        <ol class="ch-hard__list" id="ch-hard-list"></ol>
-        <div class="btn-row"><button class="btn btn--secondary" id="ch-hard-add">把这些词加进生词本</button></div>
-      </div>
-      <div class="ui-panel ch-share" id="ch-share">
-        <div class="ch-share__k">邀请朋友</div>
-        <div class="ch-share__code"><span class="mono" id="ch-code"></span><span class="muted" id="ch-expire"></span></div>
-        <div class="btn-row">
-          <button class="btn btn--primary" id="ch-copy">复制邀请</button>
-          <button class="btn btn--secondary" id="ch-sys-share" hidden>分享…</button>
-        </div>
-        <p class="muted ch-share__tip">邀请里有链接和挑战码。朋友用手机浏览器打开链接，或者在川听首页输入挑战码。</p>
-      </div>
-      <h2 class="group-title">排行榜 <span class="muted" id="ch-count"></span></h2>
-      <p class="muted ch-hint" id="ch-hint" hidden>点一行展开，看这个人没拼出来的词。每个人的错词只有你（发起人）看得到。</p>
-      <div class="list ch-board" id="ch-board"></div>
+      <p class="muted su-credit">词库整理自 GitHub 上的两个开源项目：<a href="https://github.com/skywind3000/ECDICT" target="_blank" rel="noopener">ECDICT</a>（MIT 许可）和 <a href="https://github.com/KyleBing/english-vocabulary" target="_blank" rel="noopener">english-vocabulary</a>（BSD-3 许可），只取了单词、音标和一句释义，跟川听一起发布，用的时候不用连 GitHub。<a href="wordlists/NOTICE.md" target="_blank" rel="noopener">许可全文</a></p>
     </div>
 
     <!-- 实时对战（V3）：大厅 / 倒计时 / 等人拼完 / 名次。逻辑在 battle.js；拼写本身用上面的 practice-run -->
@@ -213,7 +202,10 @@
           <p class="muted ch-rules">实时对战要大家同时在线：房主点开始后倒计时 3.5 秒，一起听同一组词拼写，看得到彼此的进度。不能偷看，不会的可以跳过（算没拼出来）。第一个人拼完后，其他人还有 60 秒。</p>
         </div>
         <div id="bt-lobby" class="ch-start" hidden>
-          <div class="bt-per" id="bt-per" hidden><span>每局几个词</span><div class="seg" id="bt-per-seg" role="group" aria-label="每局几个词"></div></div>
+          <div class="bt-per" id="bt-per" hidden>
+            <label class="su-sel" id="bt-list-box" hidden><span>词库</span><select id="bt-list"></select></label>
+            <span class="bt-per__n"><span>每局几个词</span><span class="seg" id="bt-per-seg" role="group" aria-label="每局几个词"></span></span>
+          </div>
           <button class="btn btn--primary" id="bt-start" hidden>开始对战<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></button>
           <button class="btn btn--primary" id="bt-ready">准备好了</button>
           <p class="muted ch-rules" id="bt-tip"></p>
@@ -347,7 +339,7 @@
       <span class="w-bar__drill"><span class="muted">练所选</span>
         <button class="text-btn" data-sel-drill="context">语境句</button><button class="text-btn" data-sel-drill="word">纯单词</button></span>
       <span class="w-bar__drill" id="w-bar-room" hidden><span class="muted">和朋友</span>
-        <button class="text-btn text-btn--accent" data-sel-room="challenge">发挑战</button><button class="text-btn text-btn--accent" data-sel-room="battle">开对战</button></span>
+        <button class="text-btn text-btn--accent" data-sel-room="battle">开对战</button></span>
       <button class="text-btn" id="w-bar-done">完成</button>
     </div>
     <h2 class="group-title">已会的词 <span class="muted" id="known-count"></span></h2>

@@ -1,6 +1,6 @@
 """拼出手机网页版（纯静态网站）：dist/site/，可以直接放到 GitHub Pages 等静态托管上。
 
-界面和 Mac 版共用 web/（index.html、app.css、app.js、typer.js、room.js、battle.js、字体、图标），只是：
+界面和 Mac 版共用 web/（index.html、app.css、app.js、typer.js、room.js、battle.js、字体、图标、对战词库 wordlists/），只是：
 - <html> 加上 class="mobile-web"（隐藏 Mac 专用的功能，显示手机专用的）
 - 在 app.js 之前声明“本地模式”，之后加载 mobile/boot.js（浏览器里的本地接口）
 - 加上 PWA 清单、苹果主屏幕图标，以及 no-referrer（在线朗读接口要求不带来源网址）
@@ -38,7 +38,7 @@ window.__ctFail = (why) => {
     + 'background:#fff3f3;color:#8a1c14;font:15px/1.5 system-ui;display:flex;gap:12px;align-items:center;justify-content:space-between">'
     + '<span>' + why + '</span><button onclick="location.reload()" style="border:0;border-radius:8px;padding:8px 14px;background:#1f6b3a;color:#fff;font:inherit;white-space:nowrap;flex:none">重新加载</button></div>');
 };
-// 从挑战链接（?room=）打开时不等词典，词典慢慢下也不提示
+// 从对战链接（?room=）打开时不等词典，词典慢慢下也不提示
 if (!/[?&]room=/.test(location.search)) setTimeout(() => window.__ctFail('川听加载得有点慢，可能是网络不好。'), 30000);
 </script>
 """
@@ -61,7 +61,7 @@ def main() -> None:
     OUT.mkdir(parents=True)
     for name in ("app.css", "app.js", "typer.js", "room.js", "battle.js"):
         shutil.copy2(web / name, OUT / name)
-    for d in ("fonts", "icons"):
+    for d in ("fonts", "icons", "wordlists"):
         shutil.copytree(web / d, OUT / d)
     for d in ("lib", "vendor", "dict", "appicons"):
         shutil.copytree(mobile / d, OUT / d)

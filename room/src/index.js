@@ -1,16 +1,15 @@
-// 川听联机服务（Cloudflare Worker，room.chuanstudio.cn）。两种房间共用一套房间码：
-// V2 房间码挑战（异步）：
-//   POST /api/challenges                 发起 {kind?, token, name, title, words:[{key, kind, meaning}]} → {code, kind, …}
-//                                        kind 为 "battle" 时开的是实时对战房间（1 天后过期），否则是挑战（7 天）
-//   GET  /api/challenges/:code?token=…   房间信息：挑战带排行榜（带 token 时附上“我”的状态）；对战带状态和人数
-//   POST /api/challenges/:code/start     挑战开始 {token, name} → 题目和服务器记下的开始时间
-//   POST /api/challenges/:code/submit    挑战交卷 {token, results:[{ok, mistakes, skipped}], keys:{ok, total}} → 排行榜
-// V3 实时对战：
+// 川听联机服务（Cloudflare Worker，room.chuanstudio.cn）：实时对战的房间。
+//   POST /api/challenges                 开房间 {kind: "battle", token, name, title, words:[{key, kind, meaning, phonetic}], src?} → {code, …}
+//                                        src 是题目来源：{type: "list", id, name, seed, cursor}（网站自带的词库）或不带（生词本），见 battle.js
+//   GET  /api/challenges/:code?token=…   房间信息：状态、人数、词数、题目来源；带 token 时告诉你是不是已经在房间里
 //   GET  /api/challenges/:code/ws?token=…&name=…   WebSocket，消息格式见 battle.js 和 web/battle.js
+// 接口路径里的 challenges 是历史名字（V2 房间码挑战时起的），2026-12-05 挑战下线后照旧用：
+// 不带 kind 或 kind 不是 battle 的开房请求、旧挑战的开始和交卷接口、旧挑战房间都回 410“挑战已经下线了”。
 // 网页放在别的域名（EdgeOne 上的 ting.chuanstudio.cn、旧的 github.io、Mac 版的 127.0.0.1），所以要跨域：
 // 只放行这些来源；写入类请求必须带合法的 Origin，免得别的网站来刷免费额度。
-import * as C from './challenge.js';
+import * as C from './common.js';
 import * as B from './battle.js';
+import { RETIRED } from './room.js';
 
 export { RoomDO } from './room.js';
 
@@ -34,19 +33,21 @@ async function readJSON(request) {
   try { return JSON.parse(new TextDecoder().decode(buf) || '{}'); } catch { throw new C.BadRequest('请求格式不对'); }
 }
 
-async function createChallenge(request, env, h) {
+async function createRoom(request, env, h) {
   const body = await readJSON(request);
+  if (body.kind !== 'battle') return reply(410, { error: RETIRED }, h); // 还开着旧页面的人点了“发挑战”
   const token = C.cleanToken(body.token);
   const words = C.cleanWords(body.words);
+  const src = B.cleanSrc(body.src);
   const creator = C.cleanText(body.name, C.LIMITS.name, '匿名');
   const title = C.cleanText(body.title, C.LIMITS.title);
-  const kind = body.kind === 'battle' ? 'battle' : 'challenge';
-  const ttl = kind === 'battle' ? Number(env.BATTLE_TTL_MS) || B.BATTLE_TTL : Number(env.CHALLENGE_TTL_MS) || C.CHALLENGE_TTL;
-  // 房间码撞上正在用的挑战就换一个（31^6 ≈ 8.9 亿种，几乎不会撞）
+  const ttl = Number(env.BATTLE_TTL_MS) || B.BATTLE_TTL;
+  const per = body.per == null ? undefined : Number(body.per); // 生词本出题时每局几个词（newBattle 限制在 1 到词数之间）
+  // 房间码撞上正在用的房间就换一个（31^6 ≈ 8.9 亿种，几乎不会撞）
   for (let i = 0; i < 5; i++) {
     const code = C.newCode();
     const stub = env.ROOMS.get(env.ROOMS.idFromName(code), { locationHint: 'apac' });
-    const r = await stub.create({ code, kind, title, creator, words, token, ttl });
+    const r = await stub.create({ code, title, creator, words, token, ttl, src, per });
     if (r.status !== 409) return out(r, h);
   }
   return reply(503, { error: '没能分配房间码，请再试一次' }, h);
@@ -65,11 +66,11 @@ export default {
     try {
       if (url.pathname === '/') return new Response('川听联机服务\n', { headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
       if (request.method === 'POST' && !allowedOrigin(origin, env)) return reply(403, { error: '只接受川听网页发来的请求' }, h);
-      if (url.pathname === '/api/challenges' && request.method === 'POST') return await createChallenge(request, env, h);
+      if (url.pathname === '/api/challenges' && request.method === 'POST') return await createRoom(request, env, h);
       const m = url.pathname.match(/^\/api\/challenges\/([^/]+)(?:\/(start|submit|ws))?$/);
       if (m) {
         const code = C.normalizeCode(decodeURIComponent(m[1]));
-        if (!code) return reply(404, { error: '挑战码不对：是 6 位字母和数字' }, h);
+        if (!code) return reply(404, { error: '房间码不对：是 6 位字母和数字' }, h);
         const stub = env.ROOMS.get(env.ROOMS.idFromName(code));
         if (m[2] === 'ws' && request.method === 'GET') {
           // 浏览器发 WebSocket 一定带 Origin：只接川听自己的网页，免得别的网站来刷免费额度
@@ -81,12 +82,7 @@ export default {
           const tok = url.searchParams.get('token');
           return out(await stub.info(tok && TOKEN_RE.test(tok) ? tok : null), h);
         }
-        if ((m[2] === 'start' || m[2] === 'submit') && request.method === 'POST') {
-          const body = await readJSON(request);
-          const token = C.cleanToken(body.token);
-          if (m[2] === 'start') return out(await stub.start({ token, name: C.cleanText(body.name, C.LIMITS.name, '匿名') }), h);
-          return out(await stub.submit({ token, results: body.results, keys: body.keys }), h);
-        }
+        if ((m[2] === 'start' || m[2] === 'submit') && request.method === 'POST') return reply(410, { error: RETIRED }, h);
       }
       return reply(404, { error: '没有这个接口' }, h);
     } catch (e) {

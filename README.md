@@ -69,38 +69,31 @@
    - **大组切小组**：每 10 / 20 / 30 / 50 个一组（默认 20）。组里先按加入时间从早到晚排好再切，新加的词不会让已有小组的成员挪位；新的小组显示在上面。
    - **组进度**：每组显示“已学 x/N · 今天到期 y · 已掌握 z”和一条进度条（记忆稳定性到 60 天算掌握）。
    - **折叠**：每组可以折叠，记在本机；有“全部折叠 / 全部展开”。组多的时候默认只展开第一组。
-   - **我的分组**：可以新建、改名、删除（删分组不删词）。点“多选”勾选词，从底部操作栏加入分组、移出分组、直接练所选的词，或者拿所选的词和朋友发挑战、开对战；点开单个词也能加入分组。不在任何分组里的词归到“未分组”。删词或标为“已会”时，会自动从所有分组里拿掉。
+   - **我的分组**：可以新建、改名、删除（删分组不删词）。点“多选”勾选词，从底部操作栏加入分组、移出分组、直接练所选的词，或者拿所选的词和朋友开对战；点开单个词也能加入分组。不在任何分组里的词归到“未分组”。删词或标为“已会”时，会自动从所有分组里拿掉。
    - 每组都能“练这组”，可选语境句或纯单词。
 6. **生词本 → 导出到川词**：生成 `wordbook/1` 格式的文件，可以导入川词；“我的分组”按组名一起带过去。
 7. **设置 → 导出 / 导入学习记录**：Mac 版和手机网页版用同一种文件（`chuanting-backup/1`），可以互相导入。文件里带着“我的分组”：合并时先按组号、再按同名找已有的组，成员取并集，不在生词本里或已标为“已会”的词不收；同一个文件导入几次结果都一样，旧文件没有分组也照样能导入。
 
-## 房间码挑战
-
-把生词本里的一组词发给同学、学生或朋友，大家各自拼同一组词，比谁拼得多、拼得快。不用注册，不用同时在线。
-
-1. **发起**：生词本里每组右边点“发挑战”，或者多选几个词后在底部点“发挑战”（按勾选的先后出题），起个昵称，得到一个 6 位挑战码和链接（7 天内有效）。整句不出题，最多 100 个词。
-2. **分享**：点“复制邀请”发到微信群，或者用手机的系统分享。对方用手机浏览器打开链接（`ting.chuanstudio.cn/?room=挑战码`）直接进挑战，不用等词典下载；也可以在首页输入挑战码。
-3. **拼写**：和纯单词模式一样一个字母一个字母地拼，读音和中文释义照常给，拼完揭晓时显示音标（题目里带着发起人生词本里的音标）；不能偷看，拼不出来只能“跳过这个词”。中途退出按当时的进度交卷。
-4. **排行榜**：先比拼完的词数，再比用时；正确率按按键算。用时以服务器为准（点开始时记时间，交卷时算），每人只算第一次；刷新页面接着拼，时间不重置。同名的人自动加 #2。
-5. **没拼出来的词**：交卷后可以一键加进自己的生词本（刷新页面也还在）。挑战本身不写复习记录，不影响 FSRS 排程。
-6. **谁错了哪些词**：两个人以上交卷后，发起人和交过卷的人能看到“大家最常错的词”（每个词几个人没拼出来，前 10 个），也能一键加进生词本；还没开始的人看不到，免得提前知道考什么。**发起人**在排行榜上点一行，能展开看这个人没拼出来的词，而且能看到全部名次（别人只看到前 50 名）。中途退出没拼到的词算没拼出来，但不算进“最常错”。
-
-隐私：服务器只存题目、昵称和成绩，7 天后自动删除；“你是谁”靠浏览器里一串随机码，换了浏览器就算新的人。微信里也能玩，但微信内置浏览器的生词本和手机浏览器的不互通。
-
-Mac 版也能发挑战和输入挑战码，邀请链接一样指向手机网页版。
-
 ## 实时对战
 
-和挑战一样从生词本的一组词开房间，区别是大家**同时在线、一起开始**，拼的时候看得到彼此的进度。适合课堂上、宿舍里一起玩。
+和同学、学生或朋友一起听同一组词拼写，大家**同时在线、一起开始**，拼的时候看得到彼此的进度。适合课堂上、宿舍里一起玩。不用注册。
 
-1. **开房间**：生词本里每组右边点“开对战”，或者多选几个词后在底部点“开对战”，起个昵称就进了房间，你是房主。房间码和挑战用同一套（首页输入房间码、打开 `ting.chuanstudio.cn/?room=房间码` 都能进），一个房间最多 8 人，1 天后过期。
-2. **大厅**：房主选每局几个词（5、10、20、30 或全部，默认 10 个），每局从这组里随机抽，再来一局时先抽没出过的。朋友进来先填名字，再点“准备好了”（顺便打开手机的声音）。房主看得到谁准备好了，人齐了点“开始对战”；没准备的人也会一起开始，开始以后就不能再进人。房主掉线 15 秒，房主自动交给最早进来的人。
-3. **比赛**：倒计时 3.5 秒（这段时间里先把前 3 个词的读音下载好），各端按和服务器对过的时钟同时起跑。拼法和挑战一样：不能偷看，只能跳过。屏幕上方一排进度条是每个人拼到第几个。
-4. **结束**：全员拼完，或者第一个人拼完 60 秒后，统一公布名次（先比拼出来的词数，再比用时）。中途退出、掉线超过 60 秒的，按当时的进度算。没拼出来的词可以一键加进生词本；和挑战一样，大家都能看到“最常错的词”，只有开房间的人能点开每个人看错词。
-5. **再来一局**：名次出来后，房主点“再来一局”，大家留在房间里回到大厅，进度清空、换一批词（全部都考时换个顺序），标题上显示第几局；这时新朋友也能进来。房主已经走了的话，谁点谁当房主。一直有人在玩的房间不会过期。
-6. **断线**：手机切到后台、换网络断了会自动重连（出了名次以后也保持连接，才收得到下一局），拼过的词会补报给服务器，不会丢也不会重复算；刷新页面直接回到房间，接着拼。同一个人在另一个页面打开同一个房间，旧页面会断开，点“重新连接”可以抢回来。
+1. **开房间**：首页点“开对战房间”，或者在生词本里某一组右边点“开对战”、多选几个词后在底部点“开对战”，打开开房面板：
+   - **题目**：〔词库〕或〔我的生词本〕。词库有两组共 15 个：考试大纲（中考、高考、四级、六级、考研、雅思、托福、GRE，来自 ECDICT 的考试标签）和词书（初中、高中、四级、六级、考研、托福、SAT，来自 english-vocabulary）。生词本可以用整个生词本、某个“我的分组”，或者从哪一组 / 多选进来就用那些词（整句不出题，超过 100 个随机挑 100 个当题库）。
+   - **每局几个词**：10、20、30、50、100，或者自己填（1–100）。
+   - 写个昵称，点“开房间”就进了房间，你是房主。一个房间最多 8 人，1 天后过期。
+2. **叫朋友**：点“复制邀请”发到微信群，或者用手机的系统分享。对方用手机浏览器打开链接（`ting.chuanstudio.cn/?room=房间码`）直接进房间，不用等词典下载；也可以在首页输入 6 位房间码。
+3. **大厅**：房主能改每局几个词；词库对战还能换词库，大家马上看到。朋友进来先填名字，再点“准备好了”（顺便打开手机的声音）。房主看得到谁准备好了，人齐了点“开始对战”；没准备的人也会一起开始，开始以后就不能再进人。房主掉线 15 秒，房主自动交给最早进来的人。
+4. **比赛**：倒计时 3.5 秒（这段时间里先把前 3 个词的读音下载好），各端按和服务器对过的时钟同时起跑。和纯单词模式一样一个字母一个字母地拼，读音和中文释义照常给，揭晓时显示音标；不能偷看，拼不出来只能“跳过这个词”。屏幕上方一排进度条是每个人拼到第几个。
+5. **结束**：全员拼完，或者第一个人拼完 60 秒后，统一公布名次（先比拼出来的词数，再比用时；正确率按按键算）。中途退出、掉线超过 60 秒的，按当时的进度算。没拼出来的词可以一键加进生词本；两个人以上拼完后大家都能看到“大家最常错的词”，只有开房间的人能点开每个人看错词。对战不写复习记录，不影响 FSRS 排程。
+6. **再来一局**：名次出来后，房主点“再来一局”，大家留在房间里回到大厅，进度清空、换一批词，标题上显示第几局；这时新朋友也能进来。词库对战接着抽没出过的词（一个词库抽完一遍再换个顺序从头抽）；生词本出题时每局从题库里随机抽，先抽没出过的（全部都考时换个顺序）。房主已经走了的话，谁点谁当房主。一直有人在玩的房间不会过期。
+7. **断线**：手机切到后台、换网络断了会自动重连（出了名次以后也保持连接，才收得到下一局），拼过的词会补报给服务器，不会丢也不会重复算；刷新页面直接回到房间，接着拼。同一个人在另一个页面打开同一个房间，旧页面会断开，点“重新连接”可以抢回来。
 
-隐私和挑战一样：服务器只存题目、昵称和进度，1 天后删除。
+**词库**放在 `web/wordlists/`，由 `scripts/build_wordlists.py` 从 ECDICT（本机的 `data/dict.sqlite`）和 [KyleBing/english-vocabulary](https://github.com/KyleBing/english-vocabulary)（固定在一个提交上）整理出来，每个词只存拼写、音标和一句短释义，只收能听着拼出来的单词和 6 个词以内的词组。文件跟网站一起发布，对战时不去 GitHub 取（国内经常打不开）；选了哪个才下载哪个，手机版下载过的会存下来。词库对战时房主的浏览器用一个随机种子把整个词库洗一次牌，按顺序取这一局的词发给服务器，服务器只存这一局的词、种子和抽到第几个（种子只给房主看），所以房主换了手机、刷新页面也能接着抽。
+
+隐私：服务器只存题目、昵称和进度，1 天后删除；“你是谁”靠浏览器里一串随机码，换了浏览器就算新的人。微信里也能玩，但微信内置浏览器的生词本和手机浏览器的不互通。Mac 版也能开房间和输入房间码，邀请链接一样指向手机网页版。
+
+原来的“房间码挑战”（各自拼完看排行榜，不用同时在线）2026 年 12 月下线了，旧的挑战链接打开时会提示“已下线”。
 
 免费额度：比赛中每报一个词写一次存储（alarm 时间没变就不重设），每个连接 1 秒最多处理 20 条消息，刷屏的多出来的直接丢掉。对战页最下面有“网络记录”，记连上、断开、重连和延迟，网络不好时可以复制出来排查。
 
@@ -126,10 +119,12 @@ chuanting/   后端（FastAPI）
   srs.py       FSRS-5（与川打 srs.js 同一套公式和参数）
   store.py     SQLite 和设置
   server.py    接口
-web/         网页（原生 JS，支持深色模式）；typer.js 是纯单词模式的拼写器和手机输入框；room.js 是房间码挑战；battle.js 是实时对战
+web/         网页（原生 JS，支持深色模式）；typer.js 是纯单词模式的拼写器和手机输入框；room.js 是开房面板、词库抽词和房间码；battle.js 是实时对战
   fonts/       Funnel Display / Funnel Sans / DM Mono（本地，SIL OFL）
   icons/       taste-skill icons.mjs 下载的图标，来源见 icons-credits.json
+  wordlists/   对战词库（scripts/build_wordlists.py 生成，出处和许可见 NOTICE.md）
 scripts/build_dict.py   把 ECDICT 预处理成 data/dict.sqlite
+scripts/build_wordlists.py  生成对战词库 web/wordlists/（要先有 data/dict.sqlite；第一次会下载 english-vocabulary 到 data/raw/）
 scripts/build_mobile_dict.py  生成手机版的精简词典 mobile/dict/，并从 Python 导出共享常量 mobile/lib/shared.js
 scripts/build_site.py   拼出手机网页版 dist/site/（推到 main 后 GitHub Actions 自动发布到 EdgeOne 正式地址和 Pages 旧地址）
 mobile/      手机网页版：boot.js 启动；lib/ 里是 Python 后端的 JS 移植（识别、AI、复习、本地接口）；vendor/ 是打包好的 Claude 官方 SDK
@@ -143,14 +138,15 @@ tests/run_tests.py      自测（115 项；加 --tts 会联网测语音和 MP3�
 tests/test_sessions.py  练习范围、随机顺序、词数设置、分批完整性、纯单词模式、分组和备份合并回归测试
 tests/session-flow.test.js  浏览器练习状态流回归（加载/保存重试、跨批次和结束统计、纯单词评分、再练一遍）
 tests/typer.test.js     纯单词拼写器（重打、占位符、偷看、照着打）
-tests/challenge-flow.test.js  房间码挑战的前端流程（链接进大厅、拼写、跳过、交卷、重交、发起）
-tests/battle-flow.test.js     实时对战的前端流程（假的 WebSocket：进房间、对时、倒计时、起跑、补报、断线重连、被拒、刷新接着拼）
+tests/room-setup.test.js      开房面板的前端流程（词库 / 生词本、每局词数、按种子抽词、多选开房、房间码、旧挑战已下线）
+tests/battle-flow.test.js     实时对战的前端流程（假的 WebSocket：进房间、对时、倒计时、起跑、补报、断线重连、被拒、刷新接着拼、大厅换词库）
+tests/room-harness.js         上面两个共用的假环境
 room/        联机服务（Cloudflare Worker + Durable Object，SQLite 存储），域名 room.chuanstudio.cn
-  src/challenge.js  校验、房间码、计分、排名（纯逻辑）
-  src/battle.js     实时对战的状态机、计分、排名、定时事件（纯逻辑）
-  src/room.js       每个房间一个 Durable Object：挑战存成绩；对战用 WebSocket（休眠接口），一个定时器排所有到期的事
+  src/common.js     校验题目和昵称、房间码、错词统计（纯逻辑）
+  src/battle.js     实时对战的状态机、题目来源、计分、排名、定时事件（纯逻辑）
+  src/room.js       每个房间一个 Durable Object：WebSocket（休眠接口），一个定时器排所有到期的事
   src/index.js      接口和跨域（只认 ting.chuanstudio.cn、github.io 和本机）
-  test/             纯逻辑单元测试；e2e.mjs 起本机 wrangler dev 走真实 HTTP 和 WebSocket（过期时间、对战的各种等待都改短）
+  test/             纯逻辑单元测试；e2e.mjs 起本机 wrangler dev 走真实 HTTP 和 WebSocket（房间有效期、对战的各种等待都改短）
   step0/            V2 动工前的国内连通性测速页（Cloudflare 和 EdgeOne 对比），留作记录
 ```
 
@@ -205,7 +201,7 @@ npm run deploy:site     # 手动拼网站并发布到 EdgeOne（需要先 npx ed
 
 发布到 EdgeOne 要用仓库的 secret `EDGEONE_API_TOKEN`（Settings → Secrets and variables → Actions）。最省事的是跑 `bash scripts/set_deploy_secrets.sh edgeone-cli`：直接用 `npx edgeone login` 时自动生成、存在 `~/.edgeone` 里的令牌（永不过期），不用复制粘贴。也可以在 EdgeOne Makers 控制台“设置 → API Token”里新建一个（在 chuanting-web 所在的工作空间里，过期时间选“永久有效”），再跑 `bash scripts/set_deploy_secrets.sh edgeone` 粘贴进去。
 
-接口：`POST /api/challenges` 发起（带 `kind: "battle"` 开的是实时对战），`GET /api/challenges/:code` 查看排行榜或对战状态，`POST /api/challenges/:code/start` 开始，`POST /api/challenges/:code/submit` 交卷，`GET /api/challenges/:code/ws?token=…&name=…` 实时对战的 WebSocket（消息格式见 `room/src/battle.js` 和 `web/battle.js`）。请求体不超过 64KB，昵称不超过 16 个字。把 `chuanting.roombase` 设成空字符串可以关掉网页里的挑战和对战入口。
+接口：`POST /api/challenges` 开房间（必须带 `kind: "battle"`；`src` 是题目来源，词库对战是 `{type: "list", id, name, seed, cursor}`；生词本出题可以带 `per` 每局几个词），`GET /api/challenges/:code` 查看对战状态，`GET /api/challenges/:code/ws?token=…&name=…` 实时对战的 WebSocket（消息格式见 `room/src/battle.js` 和 `web/battle.js`；房主换题发 `{t: "pool", words, src, title}`）。旧的挑战接口（不带 `kind` 开房、`/start`、`/submit`）和旧挑战房间都回 410“已下线”。请求体不超过 64KB，一条 WebSocket 消息不超过 32KB，一局最多 100 个词，昵称不超过 16 个字。把 `chuanting.roombase` 设成空字符串可以关掉网页里的对战入口。
 
 ## 界面设计
 
@@ -214,7 +210,7 @@ npm run deploy:site     # 手动拼网站并发布到 EdgeOne（需要先 npx ed
 
 - taste-skill UI 片段：voice 的波形条（播放器）、stat 的柱状图（最近 14 天练习次数）
 - react-bits：DecryptedText（揭晓答案时字母乱跳后落定）、CountUp（数字滚动）：参考它们的效果，用原生 JS 重写（没有引入 React）
-- 图标：Lucide 线性图标、DeepSeek 和 Claude 的官方标志、Word / Markdown / TXT 文件图标（taste-skill icons.mjs；折叠、新建分组、多选、键盘四个是照 Lucide 官方路径手写的）
+- 图标：Lucide 线性图标、DeepSeek 和 Claude 的官方标志、Word / Markdown / TXT 文件图标（taste-skill icons.mjs；折叠、新建分组、多选、键盘、对战五个是照 Lucide 官方路径手写的）
 - 纯单词模式的字母格、逐字母判定和手机输入框照搬自川打（ChuanDa）
 
 视觉氛围按“朦胧柔焦美”参考：低饱和粉蓝光晕在底层缓慢漂移，侧栏、列表和卡片是磨砂玻璃，全屏一层很淡的胶片颗粒，主按钮和播放键带粉蓝光晕，大标题后有错位叠影；练习时侧栏和进度退到朦胧里只留卡片清晰，悬停列表时其余行变朦胧，内容出现时从模糊对焦，换卡片带横向运动模糊。正文对比度不降；减少动态效果时动画全停。
@@ -222,6 +218,7 @@ npm run deploy:site     # 手动拼网站并发布到 EdgeOne（需要先 npx ed
 ## 致谢
 
 - 词典：[ECDICT](https://github.com/skywind3000/ECDICT)（MIT），许可证在 `data/raw/ECDICT-LICENSE`
+- 对战词库：ECDICT 的考试标签，和 [KyleBing/english-vocabulary](https://github.com/KyleBing/english-vocabulary)（BSD-3-Clause）的词书
 - 语音：[edge-tts](https://github.com/rany2/edge-tts)（微软 Edge 朗读服务）；连不上时退回 macOS 自带的 `say`
 - 动效参考：[React Bits](https://reactbits.dev)（DecryptedText、CountUp）
 - 思路参考：LuteOrg/lute-v3（多词词组匹配）、vocabsieve（已会词过滤）、tomato-vocast（留停顿让你先猜）、podcastfy（大模型写稿再合成语音）
@@ -233,6 +230,7 @@ npm run deploy:site     # 手动拼网站并发布到 EdgeOne（需要先 npx ed
 随项目一起分发或使用的第三方内容，各自沿用原来的许可：
 
 - 词典 ECDICT：MIT，见 `data/raw/ECDICT-LICENSE`（词典文件本身由 `setup.sh` 下载，不在仓库里）
+- 对战词库 `web/wordlists/`：整理自 ECDICT（MIT）和 english-vocabulary（BSD-3-Clause），两份许可全文见 `web/wordlists/NOTICE.md`
 - 字体 Funnel Display、Funnel Sans、DM Mono：SIL Open Font License
 - Claude 官方 JavaScript SDK（打包在 `mobile/vendor/anthropic-sdk.js`）：Apache-2.0，见 `mobile/vendor/anthropic-sdk.LICENSE`
 - 图标：Lucide（ISC）、VSCode Icons（MIT）、SVG Logos（CC0），出处见 `web/icons/icons-credits.json`；DeepSeek、Claude 的标志是其所有者的商标，只用来标明对应的服务

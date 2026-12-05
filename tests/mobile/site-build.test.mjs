@@ -39,6 +39,11 @@ test('构建出的网站：页面和脚本盖同一个版本号，缓存清单�
     for (const m of modules) assert.ok(core.includes(`${m}?v=${version}`), `离线缓存清单里有 ${m}`);
     for (const f of ['app.css', 'app.js', 'typer.js', 'room.js', 'battle.js']) assert.ok(core.includes(`${f}?v=${version}`), `离线缓存清单里有 ${f}`);
     assert.ok(existsSync(path.join(out, 'edgeone.json')), '带上 EdgeOne 的缓存头配置');
+    // 对战词库跟网站一起发布：目录里列的每个词库文件都在，开房面板里的“许可全文”也在
+    const index = JSON.parse(read('wordlists/index.json'));
+    assert.ok(index.lists.length >= 10, '词库目录');
+    for (const l of index.lists) assert.ok(existsSync(path.join(out, 'wordlists', l.file)), `词库 ${l.id} 在`);
+    assert.ok(existsSync(path.join(out, 'wordlists/NOTICE.md')));
     for (const u of core) if (u !== './') assert.ok(existsSync(path.join(out, u.split('?')[0])), `缓存清单里的 ${u} 存在`);
   } finally {
     rmSync(path.dirname(out), { recursive: true, force: true });

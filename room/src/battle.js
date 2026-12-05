@@ -10,8 +10,14 @@
 // - 大厅里房主掉线 15 秒，房主交给最早进来、还在线的人；大厅里掉线 30 秒的人让出名额；
 // - 排名：先比拼出来的词数，再比用时（拼完的按最后一个词的时间，没拼完的按拼到的最后一个词的时间），再比谁先进房间。
 // 房间数据（meta）是一个普通对象，players 以身份令牌为键；给前端看的一律用随机的 pid，不带令牌。
-// 结束后：大家都拿到每个词有几个人没拼出来（misses）；每个人错了哪些词（wrong）只给发起人看（和挑战一样）。
-import { BadRequest, uniqueName, DAY, missCounts } from './challenge.js';
+// 结束后：大家都拿到每个词有几个人没拼出来（misses）；每个人错了哪些词（wrong）只给发起人看。
+// 题目从哪来（2026-12-05 对战升级方案第三节第 2 条）：src.type 是
+// - 'book'：开房的人自己生词本里的词。题库 pool（最多 100 个）存在服务器上，每局从里面抽（per 个）；
+// - 'list'：网站自带的词库（web/wordlists/，动辄几千词）。服务器不存整个词库：房主的浏览器按房间的随机种子 seed
+//   把词库打乱，从 cursor 开始取这一局的词，用 pool 消息发过来；开赛时 cursor 往后挪这一局的词数。
+//   换了房主也能接着抽，整个词库出完一遍之前不会重复。再来一局后 stale 标成 true，房主的浏览器看到就自动发下一局的词；
+//   没发来（比如词库没下载下来）就照旧用上一局的词换个顺序。seed、cursor、stale 只给房主看。
+import { BadRequest, uniqueName, cleanText, cleanWords, LIMITS, DAY, missCounts } from './common.js';
 
 export const BATTLE_TTL = DAY;
 export const DEFAULTS = { countdown: 3500, grace: 60000, hostGrace: 15000, lobbyDrop: 30000, raceDrop: 60000, maxPlayers: 8 };
@@ -34,12 +40,24 @@ const pidOf = () => crypto.randomUUID().replace(/-/g, '').slice(0, 10);
 const list = (m) => Object.values(m.players);
 const clampInt = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.floor(Number(v) || 0)));
 
-export function newBattle({ code, title, creator, token, words, now, ttl }) {
-  // 房主先记成发起人；发起人一直没连上来，15 秒后照常移交
-  return { kind: 'battle', code, title, creator, creatorToken: token, pool: words, per: Math.min(PER_DEFAULT, words.length), used: [],
+/** 题目来源：不是合法的词库就当作生词本 */
+export function cleanSrc(raw) {
+  if (raw?.type !== 'list') return { type: 'book' };
+  const id = String(raw.id ?? ''), seed = Math.floor(Number(raw.seed)), cursor = Math.floor(Number(raw.cursor) || 0);
+  if (!/^[a-z0-9-]{1,40}$/.test(id) || !(seed >= 0 && seed < 2 ** 32) || !(cursor >= 0 && cursor < 1e7)) throw new BadRequest('词库不对，请刷新页面');
+  return { type: 'list', id, name: cleanText(raw.name, 20, id), seed, cursor };
+}
+
+export function newBattle({ code, title, creator, token, words, now, ttl, src = { type: 'book' }, per }) {
+  // 房主先记成发起人；发起人一直没连上来，15 秒后照常移交。
+  // 词库对战每局就考发来的这些词；生词本出题时按开房时选的每局词数（没选就是 10 个）从里面抽
+  per = src.type === 'list' ? words.length : clampInt(per ?? PER_DEFAULT, 1, words.length);
+  return { kind: 'battle', code, title, creator, creatorToken: token, src, pool: words, per, used: [], stale: false,
     words, createdAt: now, expireAt: now + ttl, ttl, round: 1,
     state: 'lobby', host: token, hostAwayAt: now, startAt: null, graceEndAt: null, endedAt: null, players: {} };
 }
+
+const isList = (m) => m.src?.type === 'list';
 
 // 这个版本之前开的房间没有 pool 和 per：题库就是 words，每局全部都考
 export const poolOf = (m) => m.pool || m.words;
@@ -173,6 +191,8 @@ export function handle(m, token, msg, now, cfg) {
       if (m.host !== token) return { error: '只有房主能开始' };
       for (const q of list(m)) if (!q.online) delete m.players[q.token]; // 掉线的人不参加这一局
       Object.assign(m, draw(m));
+      if (isList(m) && !m.stale) m.src.cursor += m.words.length; // 词库往后挪；用的是上一局的旧词就不挪
+      m.stale = false;
       m.state = 'countdown';
       m.startAt = now + cfg.countdown;
       m.hostAwayAt = null;
@@ -209,7 +229,7 @@ export function handle(m, token, msg, now, cfg) {
       if (m.state !== 'finished') return {};
       if (m.host !== token && m.players[m.host]?.online) return { error: '只有房主能开下一局' };
       Object.assign(m, { state: 'lobby', round: (m.round || 1) + 1, host: token, hostAwayAt: null,
-        startAt: null, graceEndAt: null, endedAt: null }); // 题目开赛时再抽
+        startAt: null, graceEndAt: null, endedAt: null, stale: isList(m) }); // 题目开赛时再抽；词库对战等房主发下一局的词
       // 一直有人在玩的房间不过期（每开一局，过期时间往后推到“现在 + 房间时长”）
       m.expireAt = Math.max(m.expireAt, now + (m.ttl || BATTLE_TTL));
       for (const q of list(m)) {
@@ -225,6 +245,23 @@ export function handle(m, token, msg, now, cfg) {
       const n = clampInt(msg.n, 1, poolOf(m).length);
       if (n === perOf(m)) return {};
       m.per = n;
+      return { changed: true };
+    }
+    case 'pool': {
+      // 房主换题：换词库、改词数（词库对战）、再来一局的新词，或者换成自己生词本里的词
+      if (m.state !== 'lobby') return {};
+      if (m.host !== token) return { error: '只有房主能换题' };
+      let words, src;
+      try {
+        words = cleanWords(msg.words);
+        src = msg.src ? cleanSrc(msg.src) : m.src || { type: 'book' };
+      } catch (e) {
+        if (e instanceof BadRequest) return { error: e.message };
+        throw e;
+      }
+      Object.assign(m, { pool: words, used: [], src, stale: false,
+        per: src.type === 'list' ? words.length : clampInt(msg.per ?? m.per ?? PER_DEFAULT, 1, words.length) });
+      if (msg.title != null) m.title = cleanText(msg.title, LIMITS.title, m.title);
       return { changed: true };
     }
     case 'leave':
@@ -270,6 +307,7 @@ export function snapshot(m, token, now, cfg) {
   const p = m.players[token];
   return {
     t: 'state', kind: 'battle', code: m.code, title: m.title, creator: m.creator, ...counts(m), max: cfg.maxPlayers, round: m.round || 1,
+    src: srcView(m, !!token && token === m.host),
     state: m.state, now, startAt: m.startAt, graceEndAt: m.graceEndAt, expireAt: m.expireAt, players, owner,
     misses: fin ? missCounts(m.words.length, list(m).map((p) => ({ wrong: wrongOf(p), reach: p.idx }))) : null,
     me: p ? { id: p.pid, name: p.name, host: p.token === m.host, idx: p.idx, marks: p.marks, keys: p.keys, finished: p.finished,
@@ -279,7 +317,14 @@ export function snapshot(m, token, now, cfg) {
 
 /** 查询接口（GET）里给的概况：还没进房间的人用来决定显示什么 */
 export function summary(m) {
-  return { state: m.state, players: list(m).length, max: DEFAULTS.maxPlayers, round: m.round || 1, ...counts(m) };
+  return { state: m.state, players: list(m).length, max: DEFAULTS.maxPlayers, round: m.round || 1, src: srcView(m, false), ...counts(m) };
+}
+
+/** 题目来源给前端看的样子：大家都看得到是哪个词库；接着抽要用的 seed、cursor、stale 只给房主 */
+function srcView(m, host) {
+  if (!isList(m)) return { type: 'book' };
+  const { id, name, seed, cursor } = m.src;
+  return host ? { type: 'list', id, name, seed, cursor, stale: !!m.stale } : { type: 'list', id, name };
 }
 
 /** 词数：count 是这一局几个词（大厅里是房主选的每局词数），pool 是题库一共几个 */

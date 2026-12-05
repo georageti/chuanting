@@ -7,6 +7,9 @@
 // 断了按 1、2、4、8 秒重连；还没被服务器确认的成绩留在 outbox 里，连上后重发（服务器按顺序收，重复的不会多算）。
 // 再来一局：结束后房主点“再来一局”，服务器把房间带回大厅、局数 round 加一；这边看到局数变了就清掉上一局的东西。
 // 结束以后也保持连接（断了照样重连），才收得到下一局。
+// 题目：词库对战由房主的浏览器从词库里按种子抽好发给服务器（room.js 的 listQuestion）；房主在大厅里能换词库、改词数，
+// 再来一局时服务器标记 stale，房主这边自动接着抽下一组发过去。生词本出题时服务器存着题库，每局自己抽。
+// 拼写用 app.js 的纯单词界面：P.battle 不为空时不能偷看，“不会”变成“跳过”，不写复习记录（app.js 调这里的 battleRecord 等）。
 'use strict';
 
 const BT = {};
@@ -57,13 +60,14 @@ function battleReset() {
   BT.closing = true;
   clearTimeout(BT.retryTimer);
   clearInterval(BT.ticker);
+  clearInterval(BT.countTimer);
   battleDrop();
   Object.assign(BT, {
     code: null, info: null, name: '', ws: null, st: null, words: null,
     skew: 0, rtt: Infinity, synced: false, outbox: [], quit: false,
     tries: 0, opened: false, lastMsgAt: 0, pingTimer: 0, retryTimer: 0, ticker: 0,
     fatal: null, canRetry: false, notice: '', running: false, done: false, marks: null, wrong: null, added: false, prefetched: false,
-    closing: false, open: new Set(), hardAdded: false, round: null, wordsRound: null,
+    closing: false, open: new Set(), hardAdded: false, round: null, wordsRound: null, countTimer: 0, refilled: null, repooling: false,
   });
 }
 battleReset();
@@ -72,9 +76,9 @@ const serverNow = () => Date.now() + BT.skew;
 const battleUrl = () => `${ROOM_BASE.replace(/^http/, 'ws')}/api/challenges/${BT.code}/ws?token=${roomId()}&name=${encodeURIComponent(BT.name)}`;
 
 function showBattleView() {
-  for (const id of ['practice-home', 'practice-run', 'practice-done', 'practice-challenge']) $('#' + id).hidden = true;
+  for (const id of ['practice-home', 'practice-run', 'practice-done', 'practice-setup']) $('#' + id).hidden = true;
   $('#practice-battle').hidden = false;
-  document.body.classList.remove('is-focus', 'is-word', 'is-challenge', 'is-battle');
+  document.body.classList.remove('is-focus', 'is-word', 'is-battle');
   if (!$('#practice').classList.contains('active')) showTab('practice');
   history.replaceState(null, '', `${location.pathname}?room=${BT.code}#practice`);
 }
@@ -220,7 +224,7 @@ function battleMessage(raw) {
     btLog(`对时：往返 ${rtt} ms`);
     if (rtt >= 0 && rtt <= BT.rtt) {
       Object.assign(BT, { rtt, skew: m.s + rtt / 2 - now, synced: true });
-      if (P.challenge?.battle) P.challenge.skew = BT.skew;
+      if (P.battle) P.battle.skew = BT.skew;
     }
   } else if (m.t === 'words') {
     BT.words = m.words;
@@ -259,7 +263,8 @@ function battleState(st) {
     wordCards(BT.words).slice(0, 3).forEach((c) => Audio_.prefetch(c));
   }
   // 自己拼完最后一个、大家都拼完了，服务器马上公布名次（可能比自己按“下一个”还快）：这不算“时间到”
-  if (st.state === 'finished' && BT.running) { battleRunEnd(P.challenge?.marks.length >= BT.words.length ? 'done' : 'ended'); return; }
+  if (st.state === 'finished' && BT.running) { battleRunEnd(P.battle?.marks.length >= BT.words.length ? 'done' : 'ended'); return; }
+  battleRefill(st);
   battleTick();
   if (BT.running) renderRace(); else renderBattle();
 }
@@ -305,25 +310,39 @@ function beginBattleRun() {
     results: cards.slice(0, me.idx).map((c, i) => ({ key: c.key, correct: !!me.marks[i]?.ok, grade: me.marks[i]?.ok ? 3 : 1, due: null })),
     skipped: [], mode: 'cloze', drill: 'word', busy: false,
     // 刷新页面接着拼时，标记和按键数从服务器拿回来
-    challenge: { battle: true, code: BT.code, round: BT.round, words: BT.words, startedAt: st.startAt, skew: BT.skew, marks: me.marks.slice(),
+    battle: { code: BT.code, round: BT.round, words: BT.words, startedAt: st.startAt, skew: BT.skew, marks: me.marks.slice(),
       keyOk: me.keys?.ok || 0, keyTotal: me.keys?.total || 0 },
   });
   BT.running = true;
   const late = Math.round(serverNow() - st.startAt);
   btLog(`起跑：比开赛时间${late >= 0 ? '晚' : '早'} ${Math.abs(late)} ms（和服务器的时钟差 ${Math.round(BT.skew)} ms）`);
   if (!$('#practice').classList.contains('active')) showTab('practice');
-  for (const id of ['practice-battle', 'practice-home', 'practice-done', 'practice-challenge']) $('#' + id).hidden = true;
+  for (const id of ['practice-battle', 'practice-home', 'practice-done', 'practice-setup']) $('#' + id).hidden = true;
   $('#practice-run').hidden = false;
-  document.body.classList.add('is-focus', 'is-word', 'is-challenge', 'is-battle');
+  document.body.classList.add('is-focus', 'is-word', 'is-battle');
   renderRace();
   showCard();
-  clearInterval(CH.timer);
-  CH.timer = setInterval(() => { if (P.challenge && !$('#practice-run').hidden) $('#count').textContent = challengeCount(); }, 200);
+  clearInterval(BT.countTimer);
+  BT.countTimer = setInterval(() => { if (P.battle && !$('#practice-run').hidden) $('#count').textContent = battleCount(); }, 200);
 }
 
-/** room.js 的 challengeRecord() 每拼完一个词调这个：先放进 outbox，连着就马上发 */
+/** 进度和计时（按服务器的开赛时间算，刷新页面接着拼时也接着计） */
+function battleCount() {
+  const b = P.battle;
+  return `${Math.min(P.i + 1, P.total)} / ${P.total} · ${clock(Date.now() + b.skew - b.startedAt)}`;
+}
+
+/** app.js 的 finish() 在对战里调这个代替写复习记录：记下这个词拼得怎样，马上报给服务器 */
+function battleRecord(st, correct) {
+  const mark = { ok: correct, skipped: !!st.skipped, mistakes: st.mistakes || 0 };
+  P.battle.marks[P.i] = mark;
+  battleWord(P.i, mark);
+  return { grade: correct ? 3 : 1, state: { due: null } };
+}
+
+/** 每拼完一个词：先放进 outbox，连着就马上发 */
 function battleWord(i, mark) {
-  const ch = P.challenge;
+  const ch = P.battle;
   // 带上局数：断线时没送到、下一局才补发的旧成绩，服务器不会算进新的一局
   const msg = { t: 'word', i, round: ch.round, ok: mark.ok, skipped: mark.skipped, mistakes: mark.mistakes, keys: { ok: ch.keyOk, total: ch.keyTotal } };
   BT.outbox = BT.outbox.filter((m) => m.i !== i).concat(msg);
@@ -341,14 +360,14 @@ function battleQuit() {
 
 /** 拼完了（done）、中途退出（quit）、服务器宣布结束（ended）、连接被关（closed）：回到房间页面 */
 function battleRunEnd(reason) {
-  if (P.challenge?.battle) BT.marks = P.challenge.marks; // 最后几个可能还没被服务器确认，等人的页面先用本地的
-  clearInterval(CH.timer);
+  if (P.battle) BT.marks = P.battle.marks; // 最后几个可能还没被服务器确认，等人的页面先用本地的
+  clearInterval(BT.countTimer);
   Audio_.stop();
   TypeInput.blur();
   BT.running = false;
   BT.done = true;
   P.token++;
-  P.challenge = null;
+  P.battle = null;
   P.cur = null;
   if (reason === 'ended') toast('时间到，按拼到的进度算', 4000);
   showBattleView();
@@ -360,7 +379,7 @@ function renderRace() {
   const st = BT.st;
   if (!st || !BT.running) return;
   $('#race-list').innerHTML = st.players.map((p) => {
-    const idx = p.me ? Math.max(p.idx, P.challenge?.marks.length || 0) : p.idx; // 自己的进度用本地的，不等服务器
+    const idx = p.me ? Math.max(p.idx, P.battle?.marks.length || 0) : p.idx; // 自己的进度用本地的，不等服务器
     const cls = `${p.me ? ' is-me' : ''}${p.finished ? ' is-done' : ''}${p.online ? '' : ' is-off'}`;
     return `<div class="race__p${cls}"><span class="race__n">${p.me ? '我' : esc(p.name)}</span>`
       + `<span class="race__bar" aria-hidden="true"><i style="width:${Math.min(100, (idx / st.count) * 100)}%"></i></span>`
@@ -435,13 +454,22 @@ function renderBattle() {
   if (!$('#bt-join').hidden && !$('#bt-name').value) $('#bt-name').value = lsGet('chuanting.nick', '');
   const lobby = !!me && state === 'lobby' && !BT.fatal;
   $('#bt-lobby').hidden = !lobby;
-  // 每局几个词：只有房主能选；题库不超过 5 个词时只有“全部”，不用选
-  const pool = st?.pool || st?.count || 0, choices = perChoices(pool);
+  // 每局几个词、换词库：只有房主能改。生词本出题且题库不超过 5 个词时只有“全部”，不用选
+  const list = st?.src?.type === 'list';
+  const pool = st?.pool || st?.count || 0, choices = list ? listChoices(st.count) : perChoices(pool);
   $('#bt-per').hidden = !lobby || !me.host || choices.length < 2;
+  $('#bt-list-box').hidden = $('#bt-per').hidden || !list || !WL.index;
   if (!$('#bt-per').hidden) {
     $('#bt-per-seg').innerHTML = choices.map((n) => `<button data-per="${n}" class="${n === st.count ? 'on' : ''}" aria-pressed="${n === st.count}">`
-      + `${n === pool ? `全部 ${n}` : n}</button>`).join('');
+      + `${!list && n === pool ? `全部 ${n}` : n}</button>`).join('');
   }
+  if (!$('#bt-list-box').hidden && $('#bt-list').dataset.for !== st.src.id) {
+    $('#bt-list').dataset.for = st.src.id;
+    $('#bt-list').innerHTML = WL.index.groups.map((g) => `<optgroup label="${esc(g.name)}（${esc(g.source)}）">`
+      + WL.index.lists.filter((l) => l.group === g.id).map((l) => `<option value="${esc(l.id)}"${l.id === st.src.id ? ' selected' : ''}>`
+        + `${esc(l.name)}（${l.count} 个）</option>`).join('') + '</optgroup>').join('');
+  }
+  if (lobby && me.host && list && !WL.index) loadWordIndex().then(renderBattle).catch(() => {});
   if (lobby) {
     const others = st.players.filter((p) => !p.host && p.online);
     const waiting = others.filter((p) => !p.ready).length;
@@ -485,9 +513,46 @@ function renderBattle() {
   battleTick();
 }
 
-/** 房主能选的每局词数：5、10、20、30 里比题库少的，加上“全部” */
+/** 生词本出题时房主能选的每局词数：5、10、20、30、50 里比题库少的，加上“全部” */
 function perChoices(pool) {
-  return pool ? [5, 10, 20, 30].filter((n) => n < pool).concat(pool) : [];
+  return pool ? [5, 10, 20, 30, 50].filter((n) => n < pool).concat(pool) : [];
+}
+
+/** 词库对战能选的每局词数：10、20、30、50、100；开房时自己填的数也列上 */
+function listChoices(count) {
+  return [...new Set([10, 20, 30, 50, 100, count].filter(Boolean))].sort((a, b) => a - b);
+}
+
+/** 词库对战换题（房主）：id 换词库（重新洗牌）或者 n 改词数（沿用种子和位置），抽好发给服务器。发出去了返回 true */
+async function battleRepool({ id, n } = {}) {
+  const st = BT.st;
+  if (!st?.me?.host || st.state !== 'lobby' || st.src?.type !== 'list' || BT.repooling) return false;
+  BT.repooling = true;
+  const slow = !WL.lists.has(id || st.src.id);
+  if (slow) loading(true, '正在载入词库…');
+  try {
+    const q = await listQuestion(id || st.src.id, n || st.count, st.src);
+    const msg = { t: 'pool', words: q.words, src: q.src };
+    if (q.src.id !== st.src.id) msg.title = q.list.title;
+    if (battleSend(msg)) return true;
+    toast('还没连上，稍等一下');
+    return false;
+  } catch (e) {
+    toast(e.message, 5000);
+    return false;
+  } finally {
+    BT.repooling = false;
+    if (slow) loading(false);
+  }
+}
+
+/** 再来一局回到大厅时，词库对战的题目还是上一局的（stale）：房主这边自动接着抽下一组发过去，每局只发一次 */
+function battleRefill(st) {
+  if (st.state !== 'lobby' || !st.me?.host || st.src?.type !== 'list' || !st.src.stale) return;
+  const key = `${st.round}:${st.src.cursor}`;
+  if (BT.refilled === key) return;
+  BT.refilled = key;
+  battleRepool().then((ok) => { if (!ok && BT.refilled === key) BT.refilled = null; }); // 没发出去：下次收到状态再试
 }
 
 /** 几个词：大厅里是“每局 10 个词（从 40 个里抽）”，开赛后是这一局几个词 */
@@ -528,8 +593,12 @@ if (typeof document !== 'undefined' && $('#practice-battle')) {
   $('#bt-start').addEventListener('click', () => { if (!battleSend({ t: 'start' })) toast('还没连上，稍等一下'); });
   $('#bt-per-seg').addEventListener('click', (e) => {
     const b = e.target.closest?.('[data-per]');
-    if (b && !battleSend({ t: 'per', n: Number(b.dataset.per) })) toast('还没连上，稍等一下');
+    if (!b) return;
+    const n = Number(b.dataset.per);
+    if (BT.st?.src?.type === 'list') { if (n !== BT.st.count) battleRepool({ n }); return; }
+    if (!battleSend({ t: 'per', n })) toast('还没连上，稍等一下');
   });
+  $('#bt-list').addEventListener('change', (e) => { if (e.target.value !== BT.st?.src?.id) battleRepool({ id: e.target.value }); });
   $('#bt-retry').addEventListener('click', () => { BT.tries = 0; BT.opened = false; battleConnect(); renderBattle(); });
   $('#bt-add-wrong').addEventListener('click', async () => {
     if (await addWordsToBook(BT.wrong || [])) { BT.added = true; renderBattle(); }

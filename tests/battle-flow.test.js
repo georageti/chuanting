@@ -1,102 +1,18 @@
 // node --test tests/battle-flow.test.js
-// 实时对战的前端流程：真的执行 typer.js + app.js + room.js + battle.js，只把页面元素、声音、网络和 WebSocket 换成假的。
-// 服务器那边的规则另有 room/test/battle.test.mjs（纯逻辑）和 room/test/e2e.mjs（真的 WebSocket）。
+// 实时对战的前端流程：真的执行 typer.js + app.js + room.js + battle.js，只把页面元素、声音、网络和 WebSocket 换成假的（tests/room-harness.js）。
+// 开房面板的流程在 tests/room-setup.test.js；服务器那边的规则另有 room/test/battle.test.mjs（纯逻辑）和 room/test/e2e.mjs（真的 WebSocket）。
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
-const vm = require('node:vm');
+const { harness, player, mine, state, plain } = require('./room-harness.js');
 
-const ROOM = 'https://room.chuanstudio.cn';
 const WORDS = [{ key: 'apple', kind: 'word', meaning: '苹果' }, { key: 'make up for', kind: 'phrase', meaning: '弥补' },
   { key: 'banana', kind: 'word', meaning: '香蕉' }];
-const plain = (x) => JSON.parse(JSON.stringify(x));
-
-/** 假的 WebSocket：测试里手动 open()、recv() 服务器消息、drop() 断线 */
-class FakeWS {
-  constructor(url, list) {
-    Object.assign(this, { url, readyState: 0, sent: [], closed: false });
-    list.push(this);
-  }
-  send(data) {
-    if (this.readyState !== 1) throw new Error('还没连上');
-    this.sent.push(data === 'ping' ? data : JSON.parse(data));
-  }
-  close() { this.readyState = 3; this.closed = true; }
-  open() { this.readyState = 1; this.onopen?.(); }
-  recv(msg) { this.onmessage?.({ data: typeof msg === 'string' ? msg : JSON.stringify(msg) }); }
-  drop(code = 1006) { this.readyState = 3; this.onclose?.({ code }); }
-  of(t) { return this.sent.filter((m) => m.t === t); }
-}
-
-function harness({ search = '', info = {}, confirmAnswer = true } = {}) {
-  const elements = new Map();
-  const element = (selector) => {
-    if (!elements.has(selector)) elements.set(selector, {
-      value: selector === '#session-size' ? '100' : '', hidden: true, disabled: false, className: '',
-      textContent: '', innerHTML: '', style: {}, dataset: {}, handlers: {}, scrollHeight: 20,
-      firstChild: { textContent: '' },
-      classList: { add() {}, remove() {}, toggle() {}, contains: () => true },
-      addEventListener(type, fn) { this.handlers[type] = fn; },
-      setAttribute() {}, toggleAttribute() {}, focus() {}, blur() {}, select() {},
-      querySelector: element, querySelectorAll: () => [],
-    });
-    return elements.get(selector);
-  };
-  const calls = [], sockets = [], prefetched = [];
-  const json = (data, status = 200) => ({ ok: status < 400, status, headers: { get: () => 'application/json' }, json: async () => data });
-  const meta = { code: 'K7M2QX', kind: 'battle', title: 'Unit 3', creator: '老张', count: 3, createdAt: 0,
-    expireAt: Date.now() + 86400e3, state: 'lobby', players: 1, max: 8, joined: false, ...info };
-  const fetch = async (url, opts = {}) => {
-    const body = opts.body ? JSON.parse(opts.body) : undefined;
-    calls.push([url, body]);
-    if (url.startsWith(ROOM)) {
-      const p = url.slice(ROOM.length);
-      if (p === '/api/challenges') return json({ ...meta, code: 'BATTLE', title: body.title, players: 0, kind: body.kind }, 201);
-      if (p.startsWith('/api/challenges/K7M2QX?token=')) return json(meta);
-      return json({ error: 'not found' }, 404);
-    }
-    if (url === '/api/settings') return json({ study: { session_size: 100, read_mode: 'cloze' } });
-    if (url.startsWith('/api/stats')) return json({ due: 0, new: 0, items: 0, learnedToday: 0, dailyNew: 20, mastered: 0, today: 0,
-      history: Array.from({ length: 14 }, () => ({ day: '2026-12-05', n: 0 })) });
-    if (url === '/api/items/direct') return json({ added: body.items.length, keys: body.items.map((i) => i.key) });
-    if (url === '/api/review') throw new Error('对战里不该写复习记录');
-    throw new Error(`Unexpected HTTP request: ${url}`);
-  };
-  const context = vm.createContext({
-    document: { querySelector: element, querySelectorAll: () => [], body: element('body'), addEventListener() {} },
-    fetch, crypto: globalThis.crypto, navigator: { userAgent: 'node' },
-    WebSocket: class extends FakeWS { constructor(url) { super(url, sockets); } },
-    prompt: () => '小王', confirm: () => confirmAnswer,
-    matchMedia: () => ({ matches: true }), location: { hash: '', search, pathname: '/', hostname: 'ting.chuanstudio.cn' },
-    history: { replaceState() {} }, URLSearchParams,
-    setTimeout: (fn) => { fn(); return 0; }, clearTimeout() {}, setInterval: () => 0, clearInterval() {}, console,
-  });
-  vm.runInContext(['typer.js', 'app.js', 'room.js', 'battle.js'].map((f) => fs.readFileSync(path.join(__dirname, '../web', f), 'utf8')).join('\n')
-    + '\nglobalThis.testAPI = { P, CH, BT, BT_NET, nextCard, typeChar, giveUp, Audio_, createChallenge, netLogText, battlePing, battleInvite };', context);
-  const app = context.testAPI;
-  app.Audio_.playCloze = app.Audio_.say = app.Audio_.stop = () => {};
-  app.Audio_.prefetch = (c) => prefetched.push(c.key);
-  const flush = () => new Promise((r) => setImmediate(r));
-  const type = (word) => { for (const ch of word) app.typeChar(ch); };
-  const ws = () => sockets.at(-1);
-  const room = () => calls.filter(([u]) => u.startsWith(ROOM)).map(([u, b]) => [u.slice(ROOM.length).replace(/\?token=.*/, ''), b]);
-  return { ...app, element, calls, room, sockets, ws, prefetched, flush, type };
-}
-
-// 服务器发来的状态（只填测试关心的字段）
-const player = (o) => ({ id: o.name, host: false, me: false, online: true, ready: false, idx: 0, done: 0, finished: false,
-  left: false, cut: false, ms: null, acc: 0, rank: null, ...o });
-const mine = (o = {}) => ({ id: '小王', name: '小王', host: false, idx: 0, marks: [], keys: { ok: 0, total: 0 }, finished: false, rank: null, ...o });
-const state = (st, o = {}) => ({ t: 'state', kind: 'battle', code: 'K7M2QX', title: 'Unit 3', creator: '老张', count: 3, max: 8, state: st,
-  now: Date.now(), startAt: null, graceEndAt: null, expireAt: Date.now() + 86400e3,
-  players: [player({ name: '老张', host: true }), player({ name: '小王', me: true })], me: mine(), ...o });
 
 test('从链接进对战：填名字进房间、对时、准备；倒计时预取读音，到点起跑；拼一个报一个；断线重连只补发没确认的', async () => {
   const h = harness({ search: '?room=k7m2qx' });
   await h.flush();
   assert.equal(h.element('#practice-battle').hidden, false, '带 ?room= 打开，是对战就进对战房间');
-  assert.equal(h.element('#practice-challenge').hidden, true);
+  assert.equal(h.element('#practice-setup').hidden, true);
   assert.equal(h.element('#bt-title').textContent, 'Unit 3');
   assert.match(h.element('#bt-sub').textContent, /老张 开的实时对战 · 3 个词 · 1\/8 人/);
   assert.equal(h.element('#bt-join').hidden, false, '还没进房间：先填名字');
@@ -107,7 +23,7 @@ test('从链接进对战：填名字进房间、对时、准备；倒计时预�
   const url = new URL(h.ws().url);
   assert.equal(`${url.origin}${url.pathname}`, 'wss://room.chuanstudio.cn/api/challenges/K7M2QX/ws');
   assert.equal(url.searchParams.get('name'), '小王');
-  assert.equal(url.searchParams.get('token'), h.CH.rid);
+  assert.equal(url.searchParams.get('token'), h.roomId());
   assert.match(h.element('#bt-mine').innerHTML, /正在进房间/);
   h.ws().open();
   assert.equal(h.ws().of('sync').length, 3, '连上先对时 3 次');
@@ -133,10 +49,10 @@ test('从链接进对战：填名字进房间、对时、准备；倒计时预�
   h.ws().recv(state('countdown', { startAt: serverNow() + 3500 }));
   assert.equal(h.element('#bt-big').textContent, '3', '倒计时 3.5 秒也从 3 数起');
   assert.deepEqual(h.prefetched, ['apple', 'make up for', 'banana'], '倒计时里先下载前 3 个词的读音');
-  assert.ok(!h.P.challenge, '还没到点');
+  assert.ok(!h.P.battle, '还没到点');
 
   h.ws().recv(state('countdown', { startAt: serverNow() - 5 })); // 本地换算到点了（服务器那边可能还没切到 playing）
-  assert.equal(h.P.challenge?.battle, true, '到点起跑');
+  assert.equal(h.P.battle?.code, 'K7M2QX', '到点起跑');
   assert.equal(h.element('#practice-run').hidden, false);
   assert.equal(h.element('#practice-battle').hidden, true);
   assert.equal(h.P.cards.length, 3);
@@ -166,7 +82,7 @@ test('从链接进对战：填名字进房间、对时、准备；倒计时预�
   await h.flush();
   await h.nextCard(); // 拼完最后一个：回到房间等别人
   assert.equal(h.ws().of('word').at(-1).i, 2);
-  assert.equal(h.P.challenge, null);
+  assert.equal(h.P.battle, null);
   assert.equal(h.element('#practice-battle').hidden, false);
   assert.match(h.element('#bt-mine').innerHTML, /你拼完了，拼出 <b>2<\/b>\/3 个/);
 
@@ -199,7 +115,7 @@ test('拼完最后一个、服务器马上公布名次（比按“下一个”�
   h.ws().recv(state('playing', { startAt: Date.now() - 1000, me: mine({ idx: 2, marks: [{ ok: true }, { ok: true }], keys: { ok: 14, total: 14 } }) }));
   h.type('banana');
   h.ws().recv(state('finished', { players: [player({ name: '小王', me: true, rank: 1, done: 3, ms: 9000, finished: true })], me: mine({ finished: true, rank: 1, idx: 3 }) }));
-  assert.equal(h.P.challenge, null);
+  assert.equal(h.P.battle, null);
   assert.match(h.element('#bt-mine').innerHTML, /你的名次<\/span><b>1<\/b>/);
   assert.doesNotMatch(h.element('#toast').textContent, /时间到/);
 });
@@ -211,13 +127,13 @@ test('刷新页面接着拼：已经在房间里的直接连上，从服务器�
   h.ws().open();
   h.ws().recv({ t: 'words', words: WORDS });
   h.ws().recv(state('playing', { startAt: Date.now() - 20000, me: mine({ idx: 1, marks: [{ ok: true, skipped: false, mistakes: 1 }], keys: { ok: 5, total: 6 } }) }));
-  assert.equal(h.P.challenge?.battle, true);
+  assert.equal(h.P.battle?.code, 'K7M2QX');
   assert.equal(h.P.i, 1, '从第 2 个接着拼');
   assert.equal(h.P.results.length, 1);
   assert.match(h.element('#count').textContent, /^2 \/ 3 · 0:2\d\.\d$/, '计时按服务器的开赛时间算');
   h.type('m');
-  assert.deepEqual(h.P.challenge.keyOk, 6);
-  assert.deepEqual(h.P.challenge.keyTotal, 7, '按键数接着数');
+  assert.deepEqual(h.P.battle.keyOk, 6);
+  assert.deepEqual(h.P.battle.keyTotal, 7, '按键数接着数');
 });
 
 test('比赛中时间到：停下拼写，回到房间看名次；中途退出发 quit', async () => {
@@ -226,10 +142,10 @@ test('比赛中时间到：停下拼写，回到房间看名次；中途退出�
   h.ws().open();
   h.ws().recv({ t: 'words', words: WORDS });
   h.ws().recv(state('playing', { startAt: Date.now() - 1000 }));
-  assert.equal(h.P.challenge?.battle, true);
+  assert.equal(h.P.battle?.code, 'K7M2QX');
   h.ws().recv(state('finished', { players: [player({ name: '老张', rank: 1, done: 3, ms: 8000, finished: true }),
     player({ name: '小王', me: true, rank: 2, finished: true, cut: true })], me: mine({ finished: true, rank: 2 }) }));
-  assert.equal(h.P.challenge, null);
+  assert.equal(h.P.battle, null);
   assert.equal(h.element('#practice-run').hidden, true);
   assert.match(h.element('#bt-mine').innerHTML, /你的名次<\/span><b>2<\/b>/);
   assert.match(h.element('#bt-mine').innerHTML, /按拼到的进度算/);
@@ -242,7 +158,7 @@ test('比赛中时间到：停下拼写，回到房间看名次；中途退出�
   q.ws().recv(state('playing', { startAt: Date.now() - 1000 }));
   await q.element('#quit').handlers.click();
   assert.equal(q.ws().of('quit').length, 1);
-  assert.equal(q.P.challenge, null);
+  assert.equal(q.P.battle, null);
   assert.match(q.element('#bt-mine').innerHTML, /中途退出/);
 });
 
@@ -284,32 +200,6 @@ test('连不上服务器：试 5 次后停下，提示检查网络', async () =>
   assert.equal(h.sockets.length, 5);
   assert.match(h.element('#bt-net-text').textContent, /连不上联机服务器/);
   assert.equal(h.element('#bt-retry').hidden, false);
-});
-
-test('从生词本开对战：发 kind=battle，开完直接进房间当房主；房主能开始；离开时告诉服务器', async () => {
-  const h = harness();
-  await h.createChallenge({ label: 'Unit 3', items: [{ key: 'apple', kind: 'word', translation: 'n. 苹果' },
-    { key: 'It is fine.', kind: 'sentence', translation: '没事' }] }, 'battle');
-  const [url, body] = h.room()[0];
-  assert.equal(url, '/api/challenges');
-  assert.equal(body.kind, 'battle');
-  assert.deepEqual(plain(body.words), [{ key: 'apple', kind: 'word', meaning: '苹果', phonetic: '' }]);
-  assert.equal(h.room().length, 1, '开完不用再查一次');
-  assert.match(h.ws().url, /\/api\/challenges\/BATTLE\/ws\?token=[0-9a-f]{32}&name=%E5%B0%8F%E7%8E%8B$/);
-  h.ws().open();
-  h.ws().recv(state('lobby', { code: 'BATTLE', players: [player({ name: '小王', host: true, me: true })], me: mine({ host: true }) }));
-  assert.equal(h.element('#bt-start').hidden, false);
-  assert.equal(h.element('#bt-ready').hidden, true, '房主不用点准备');
-  assert.match(h.element('#bt-tip').textContent, /把邀请发给朋友/);
-  h.element('#bt-start').handlers.click();
-  assert.deepEqual(h.ws().of('start'), [{ t: 'start' }]);
-
-  const sock = h.ws();
-  h.element('#bt-leave').handlers.click();
-  assert.deepEqual(sock.of('leave'), [{ t: 'leave' }]);
-  assert.equal(sock.closed, true);
-  assert.equal(h.BT.code, null);
-  assert.equal(h.element('#practice-home').hidden, false);
 });
 
 test('大厅里原房主掉线，轮到自己当房主时提示一下', async () => {
@@ -401,7 +291,7 @@ test('再来一局：房主看到按钮，点了发 again；局数变了清掉�
   const words2 = [WORDS[2], WORDS[0], WORDS[1]];
   h.ws().recv({ t: 'words', words: words2, round: 2 });
   h.ws().recv(state('playing', { round: 2, startAt: Date.now() - 100, players: [player({ name: '小王', me: true, host: true }), player({ name: '老张' })], me: mine({ host: true }) }));
-  assert.equal(h.P.challenge?.battle, true, '第 2 局开始拼');
+  assert.equal(h.P.battle?.code, 'K7M2QX', '第 2 局开始拼');
   assert.equal(h.P.cards[0].key, 'banana', '用的是第 2 局的顺序');
   h.type('banana');
   assert.deepEqual(plain(h.ws().of('word').at(-1)), { t: 'word', i: 0, round: 2, ok: true, skipped: false, mistakes: 0, keys: { ok: 6, total: 6 } });
@@ -428,7 +318,7 @@ test('再来一局：不是房主只看到“等房主”；房主掉线了谁�
   h.ws().open();
   h.ws().recv({ t: 'words', words: [WORDS[1], WORDS[0], WORDS[2]], round: 2 });
   h.ws().recv(state('playing', { round: 2, startAt: Date.now() - 100, players: [player({ name: '老张', host: true }), player({ name: '小王', me: true })], me: mine() }));
-  assert.equal(h.P.challenge?.battle, true);
+  assert.equal(h.P.battle?.code, 'K7M2QX');
   assert.equal(h.P.cards[0].key, 'make up for');
 });
 
@@ -494,4 +384,90 @@ test('每局几个词：题库只有 5 个词以内时不用选', async () => {
   h.ws().recv(state('lobby', { count: 3, pool: 3, players: [player({ name: '小王', me: true, host: true })], me: mine({ host: true }) }));
   assert.equal(h.element('#bt-per').hidden, true);
   assert.match(h.element('#bt-sub').textContent, / · 3 个词 · /);
+});
+
+test('词库对战的大厅：房主改词数沿用种子和位置、换词库重新洗牌；别人看不到这些选择', async () => {
+  const h = harness({ search: '?room=K7M2QX', info: { joined: true } });
+  await h.flush();
+  h.ws().open();
+  const src = { type: 'list', id: 'ecdict-cet4', name: '四级 · 考试大纲', seed: 12345, cursor: 40, stale: false };
+  const host = (o = {}) => state('lobby', { title: '四级 · 考试大纲', count: 20, pool: 20, src,
+    players: [player({ name: '小王', me: true, host: true })], me: mine({ host: true }), ...o });
+  h.ws().recv(host());
+  await h.flush();
+  h.ws().recv(host());
+  assert.equal(h.element('#bt-per').hidden, false);
+  assert.equal(h.element('#bt-list-box').hidden, false, '词库目录下载好以后能换词库');
+  assert.match(h.element('#bt-list').innerHTML, /<optgroup label="考试大纲（ECDICT）">.*value="ecdict-cet4" selected>四级（\d+ 个）/);
+  const seg = h.element('#bt-per-seg').innerHTML;
+  assert.deepEqual([...seg.matchAll(/data-per="(\d+)"/g)].map((x) => +x[1]), [10, 20, 30, 50, 100]);
+  assert.doesNotMatch(seg, /全部/);
+
+  // 改词数：沿用种子和位置，词不变只是多抽几个；不改标题
+  h.element('#bt-per-seg').handlers.click({ target: { closest: () => ({ dataset: { per: '30' } }) } });
+  await h.flush();
+  const list = await h.loadWordList('ecdict-cet4');
+  const sent = plain(h.ws().of('pool').at(-1));
+  assert.deepEqual(sent.src, { type: 'list', id: 'ecdict-cet4', name: '四级 · 考试大纲', seed: 12345, cursor: 40 });
+  assert.equal(sent.words.length, 30);
+  assert.deepEqual(sent.words, plain(h.listWords(list, 12345, 40, 30)));
+  assert.equal(sent.title, undefined);
+  assert.equal(h.ws().of('per').length, 0, '词库对战不发 per');
+
+  // 换词库：重新洗牌、从头抽，标题跟着换
+  h.element('#bt-list').handlers.change({ target: { value: 'kb-cet6' } });
+  await h.flush();
+  const sw = plain(h.ws().of('pool').at(-1));
+  assert.deepEqual([sw.src.id, sw.src.name, sw.src.cursor, sw.title, sw.words.length], ['kb-cet6', '六级 · 词书', 0, '六级 · 词书', 20]);
+  const kb = await h.loadWordList('kb-cet6');
+  assert.ok(sw.words.every((w) => kb.words.some((x) => x[0] === w.key)), '题目都出自六级词书');
+
+  // 不是房主：看不到选择
+  h.ws().recv(host({ players: [player({ name: '老张', host: true }), player({ name: '小王', me: true })], me: mine(), src: { type: 'list', id: 'kb-cet6', name: '六级 · 词书' } }));
+  assert.equal(h.element('#bt-per').hidden, true);
+});
+
+test('词库对战再来一局：房主收到“题目旧了”后自动接着抽下一组发过去，只发一次；不是房主不发', async () => {
+  const h = harness({ search: '?room=K7M2QX', info: { joined: true } });
+  await h.flush();
+  h.ws().open();
+  const src = { type: 'list', id: 'ecdict-zk', name: '中考 · 考试大纲', seed: 7, cursor: 20, stale: true };
+  const again = (o = {}) => state('lobby', { round: 2, count: 20, pool: 20, src, players: [player({ name: '小王', me: true, host: true })], me: mine({ host: true }), ...o });
+  h.ws().recv(again());
+  await h.flush();
+  const list = await h.loadWordList('ecdict-zk');
+  assert.equal(h.ws().of('pool').length, 1);
+  const sent = plain(h.ws().of('pool')[0]);
+  assert.deepEqual(sent.src, { type: 'list', id: 'ecdict-zk', name: '中考 · 考试大纲', seed: 7, cursor: 20 });
+  assert.deepEqual(sent.words, plain(h.listWords(list, 7, 20, 20)), '接着上一局的位置抽');
+  const first = new Set(h.listWords(list, 7, 0, 20).map((w) => w.key));
+  assert.ok(sent.words.every((w) => !first.has(w.key)), '和第 1 局的词不重复');
+  h.ws().recv(again());
+  await h.flush();
+  assert.equal(h.ws().of('pool').length, 1, '同一局不重复发');
+
+  const g = harness({ search: '?room=K7M2QX', info: { joined: true } });
+  await g.flush();
+  g.ws().open();
+  g.ws().recv(again({ players: [player({ name: '老张', host: true }), player({ name: '小王', me: true })], me: mine(), src: { type: 'list', id: 'ecdict-zk', name: '中考' } }));
+  await g.flush();
+  assert.equal(g.ws().of('pool').length, 0);
+});
+
+test('名次表：在一行上按回车展开、再按收起', async () => {
+  const h = harness({ search: '?room=K7M2QX', info: { state: 'finished', joined: true } });
+  await h.flush();
+  h.ws().open();
+  h.ws().recv({ t: 'words', words: WORDS });
+  h.ws().recv(state('finished', { owner: true, misses: [1, 0, 0], players: [
+    player({ name: '老张', host: true, rank: 1, idx: 3, done: 2, ms: 9000, finished: true, wrong: [0] }),
+    player({ name: '小王', me: true, rank: 2, idx: 3, done: 3, ms: 9900, finished: true, wrong: [] })],
+  me: mine({ idx: 3, finished: true, rank: 2, marks: [{ ok: true }, { ok: true }, { ok: true }] }) }));
+  const key = (k) => ({ type: 'keydown', key: k, preventDefault() {}, target: { closest: () => ({ dataset: { open: '老张' } }) } });
+  h.element('#bt-board').handlers.keydown(key('Enter'));
+  assert.match(h.element('#bt-board').innerHTML, /没拼出来 1 个：<b>apple<\/b>/);
+  h.element('#bt-board').handlers.keydown(key('a'));
+  assert.match(h.element('#bt-board').innerHTML, /ch-wrong/, '别的键不管');
+  h.element('#bt-board').handlers.keydown(key(' '));
+  assert.doesNotMatch(h.element('#bt-board').innerHTML, /ch-wrong/);
 });

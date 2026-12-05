@@ -1,5 +1,6 @@
-// node test/e2e.mjs —— 端到端：起一个本机 wrangler dev（数据放临时目录，过期时间改成 8 秒，对战的各种等待改成 1–3 秒），
-// 挑战用真的 HTTP 请求走一遍：跨域、发起、开始、交卷、只算第一次、同名加 #2、超限被拒、过期后 404；
+// node test/e2e.mjs —— 端到端：起一个本机 wrangler dev（数据放临时目录，房间有效期改成 30 秒，对战的各种等待改成 1–3 秒），
+// 用真的 HTTP 请求走一遍：跨域、开房间、旧的挑战接口回 410、超限被拒、过期后 404；
+// 词库对战：种子只给房主、房主换题、开赛后位置往后挪；
 // 对战用真的 WebSocket 走一遍：来源检查、对时、准备、房主移交、开赛、按顺序计分、断线重连、开赛后进不来、宽限期结束、排名。
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -9,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const PORT = 8799, TTL = 8000;
+const PORT = 8799, TTL = 30000; // 房间的有效期：要够跑完对战的各步，最后一步等它过期
 const BT = { BATTLE_COUNTDOWN_MS: 800, BATTLE_GRACE_MS: 1500, BATTLE_HOST_MS: 1200, BATTLE_LOBBY_DROP_MS: 3000, BATTLE_RACE_DROP_MS: 2500 };
 const BASE = `http://127.0.0.1:${PORT}`;
 const ORIGIN = 'http://127.0.0.1:8795';
@@ -18,7 +19,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // 直接起 node_modules 里的 wrangler，放进单独的进程组：结束时连同它起的 workerd 一起关掉，测试失败也不会卡住
 const dev = spawn(join(ROOT, 'node_modules', '.bin', 'wrangler'), ['dev', '--port', String(PORT), '--ip', '127.0.0.1', '--persist-to', persist,
-  '--var', `CHALLENGE_TTL_MS:${TTL}`, ...Object.entries(BT).flatMap(([k, v]) => ['--var', `${k}:${v}`]),
+  '--var', `BATTLE_TTL_MS:${TTL}`, ...Object.entries(BT).flatMap(([k, v]) => ['--var', `${k}:${v}`]),
   '--show-interactive-dev-session=false'], { cwd: ROOT, env: { ...process.env, CI: '1' }, detached: true });
 let log = '';
 dev.stdout.on('data', (d) => { log += d; });
@@ -96,97 +97,74 @@ try {
     assert.equal((await call('POST', '/api/challenges', { token: tok('a'), words: WORDS }, { origin: 'https://evil.example' })).status, 403);
   });
 
-  await step('发起挑战：返回 6 位房间码，昵称截到 16 个字', async () => {
-    const r = await call('POST', '/api/challenges', { token: tok('a'), name: '一二三四五六七八九十一二三四五六七八', title: 'Unit 3', words: WORDS });
+  const SRC = { type: 'list', id: 'ecdict-cet4', name: '四级', seed: 7, cursor: 0 };
+  await step('开房间：返回 6 位房间码，昵称截到 16 个字；带上词库来源；旧的“发挑战”请求回 410', async () => {
+    const r = await call('POST', '/api/challenges', { kind: 'battle', token: tok('a'), name: '一二三四五六七八九十一二三四五六七八', title: '四级',
+      words: WORDS, src: SRC });
     assert.equal(r.status, 201, JSON.stringify(r.data));
     assert.match(r.data.code, /^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{6}$/);
-    assert.equal(r.data.count, 3);
+    assert.deepEqual([r.data.kind, r.data.count, r.data.pool], ['battle', 3, 3], '词库对战每局考发来的全部词');
     assert.equal([...r.data.creator].length, 16);
     assert.equal(r.headers.get('access-control-allow-origin'), ORIGIN);
     created = Date.now();
     code = r.data.code;
+    const old = await call('POST', '/api/challenges', { token: tok('a'), name: '老王', words: WORDS });
+    assert.equal(old.status, 410);
+    assert.match(old.data.error, /下线/);
   });
 
-  await step('查询：小写的码也认；没人交卷时排行榜是空的；不给题目', async () => {
+  await step('查询：小写的码也认；看得到是哪个词库，看不到种子和题目；旧挑战的开始、交卷接口回 410', async () => {
     const r = await call('GET', `/api/challenges/${code.toLowerCase()}`);
     assert.equal(r.status, 200);
-    assert.equal(r.data.title, 'Unit 3');
-    assert.deepEqual(r.data.board, []);
-    assert.equal(r.data.words, undefined, '开始之前看不到题目');
+    assert.deepEqual([r.data.title, r.data.state, r.data.players], ['四级', 'lobby', 0]);
+    assert.deepEqual(r.data.src, { type: 'list', id: 'ecdict-cet4', name: '四级' });
+    assert.equal(r.data.words, undefined);
+    for (const what of ['start', 'submit']) {
+      const x = await call('POST', `/api/challenges/${code}/${what}`, { token: tok('b'), name: '小王' });
+      assert.equal(x.status, 410, what);
+    }
   });
 
-  let startedA;
-  await step('开始：服务器记下开始时间；刷新再开始沿用原来的时间；同名的人加 #2', async () => {
-    const a = await call('POST', `/api/challenges/${code}/start`, { token: tok('a'), name: '小王' });
-    assert.equal(a.status, 200);
-    assert.deepEqual(a.data.words.map((w) => w.key), ['apple', 'make up for', 'banana']);
-    assert.deepEqual(a.data.words.map((w) => w.phonetic), ["'æpl", undefined, undefined], '音标去掉斜杠存下，没有的不带');
-    assert.equal(a.data.name, '小王');
-    startedA = a.data.startedAt;
-    await sleep(300);
-    const again = await call('POST', `/api/challenges/${code}/start`, { token: tok('a'), name: '小王' });
-    assert.equal(again.data.startedAt, startedA);
-    const b = await call('POST', `/api/challenges/${code}/start`, { token: tok('b'), name: '小王' });
-    assert.equal(b.data.name, '小王#2');
-    const info = await call('GET', `/api/challenges/${code}?token=${tok('b')}`);
-    assert.equal(info.data.playing, 2);
-    assert.equal(info.data.me.finished, false);
-  });
-
-  await step('交卷：数量对不上拒收；用时按服务器算；只算第一次', async () => {
-    const bad = await call('POST', `/api/challenges/${code}/submit`, { token: tok('a'), results: [{ ok: true }], keys: {} });
-    assert.equal(bad.status, 400);
-    const r = await call('POST', `/api/challenges/${code}/submit`, { token: tok('a'),
-      results: [{ ok: true }, { ok: false, mistakes: 3 }, { ok: true, skipped: true }], keys: { ok: 20, total: 25 } });
-    assert.equal(r.status, 200);
-    assert.equal(r.data.me.rank, 1);
-    assert.equal(r.data.me.result.done, 1);
-    assert.deepEqual(r.data.me.result.wrong, [1, 2]);
-    assert.equal(r.data.me.result.accuracy, 0.8);
-    assert.ok(r.data.me.result.ms >= 300, `用时 ${r.data.me.result.ms}ms 应该包含刚才等的 300ms`);
-    const again = await call('POST', `/api/challenges/${code}/submit`, { token: tok('a'), results: [{ ok: true }, { ok: true }, { ok: true }], keys: { ok: 9, total: 9 } });
-    assert.equal(again.data.me.result.done, 1, '第二次交卷不改成绩');
-    const restart = await call('POST', `/api/challenges/${code}/start`, { token: tok('a'), name: '小王' });
-    assert.equal(restart.data.already, true);
-    assert.equal(restart.data.words.length, 3, '交过卷的人能拿到题目（用来显示错词），开始前的人拿不到');
-    const noStart = await call('POST', `/api/challenges/${code}/submit`, { token: tok('c'), results: [{}, {}, {}], keys: {} });
-    assert.equal(noStart.status, 409);
-  });
-
-  await step('排行榜：拼完多的在前；不带别人的令牌', async () => {
-    await call('POST', `/api/challenges/${code}/submit`, { token: tok('b'), results: [{ ok: true }, { ok: true }, { ok: false }], keys: { ok: 10, total: 10 } });
-    const r = await call('GET', `/api/challenges/${code}`);
-    assert.deepEqual(r.data.board.map((x) => [x.rank, x.name, x.done]), [[1, '小王#2', 2], [2, '小王', 1]]);
-    assert.ok(!JSON.stringify(r.data).includes(tok('a')));
-    assert.equal(r.data.words, undefined, '不带令牌的看不到题目和错词');
-  });
-
-  await step('错词：发起人看到每个人错了哪些词；交过卷的人只看到“最常错的词”', async () => {
-    const boss = await call('GET', `/api/challenges/${code}?token=${tok('a')}`);
-    assert.equal(boss.data.owner, true);
-    assert.deepEqual(boss.data.board.map((x) => [x.name, x.wrong]), [['小王#2', [2]], ['小王', [1, 2]]]);
-    assert.deepEqual(boss.data.misses, [0, 1, 2]);
-    assert.deepEqual(boss.data.words.map((w) => w.key), WORDS.map((w) => w.key));
-    const b = await call('GET', `/api/challenges/${code}?token=${tok('b')}`);
-    assert.equal(b.data.owner, false);
-    assert.deepEqual(b.data.misses, [0, 1, 2]);
-    assert.ok(b.data.board.every((x) => x.wrong === undefined));
-  });
-
-  await step('超限被拒：101 个词、整句、超过 64KB、坏令牌、不存在的码', async () => {
+  await step('超限被拒：101 个词、整句、超过 64KB、坏令牌、坏的词库、不存在的码', async () => {
     const many = Array.from({ length: 101 }, (_, i) => ({ key: `w${i}` }));
-    assert.equal((await call('POST', '/api/challenges', { token: tok('a'), words: many })).status, 400);
-    assert.equal((await call('POST', '/api/challenges', { token: tok('a'), words: [{ key: 'Hi there.', kind: 'sentence' }] })).status, 400);
-    const big = JSON.stringify({ token: tok('a'), words: WORDS, pad: 'x'.repeat(70 * 1024) });
+    const post = (body) => call('POST', '/api/challenges', { kind: 'battle', token: tok('a'), words: WORDS, ...body });
+    assert.equal((await post({ words: many })).status, 400);
+    assert.equal((await post({ words: [{ key: 'Hi there.', kind: 'sentence' }] })).status, 400);
+    const big = JSON.stringify({ kind: 'battle', token: tok('a'), words: WORDS, pad: 'x'.repeat(70 * 1024) });
     assert.equal((await call('POST', '/api/challenges', undefined, { raw: big })).status, 413);
-    assert.equal((await call('POST', '/api/challenges', { token: 'short', words: WORDS })).status, 400);
+    assert.equal((await post({ token: 'short' })).status, 400);
+    assert.equal((await post({ src: { type: 'list', id: '../etc', seed: 1 } })).status, 400);
     assert.equal((await call('POST', '/api/challenges', 'not json', { raw: '{oops' })).status, 400);
     assert.equal((await call('GET', '/api/challenges/ABC')).status, 404);
     assert.equal((await call('GET', '/api/challenges/ZZZZZZ')).status, 404);
   });
 
+  await step('词库对战：房主看得到种子和位置，别人看不到；房主换题大家马上看到；开赛后位置往后挪', async () => {
+    const H = connect(code, tok('a'), '老张');
+    await H.until((c) => c.state()?.me, '房主进房间');
+    assert.deepEqual(H.state().src, { ...SRC, stale: false });
+    const G = connect(code, tok('g'), '小刘');
+    await H.until((c) => c.state()?.players.length === 2, '小刘进来');
+    await G.until((c) => c.state()?.me, '小刘拿到状态');
+    assert.deepEqual(G.state().src, { type: 'list', id: 'ecdict-cet4', name: '四级' });
+    G.send({ t: 'pool', words: WORDS.slice(0, 2) });
+    await G.until((c) => c.msgs.find((m) => m.t === 'error' && /只有房主能换题/.test(m.error)), '不是房主不能换题');
+    // 一局 100 个词、每个都带最长的音标和释义：一条消息也收得下
+    const hundred = Array.from({ length: 100 }, (_, i) => ({ key: `word${i}`, phonetic: 'ɪ'.repeat(40), meaning: '释'.repeat(60) }));
+    H.send({ t: 'pool', words: hundred, src: SRC });
+    await G.until((c) => c.state()?.count === 100, '小刘看到 100 个词');
+    const five = ['ant', 'bee', 'cat', 'dog', 'eel'].map((key) => ({ key, meaning: key }));
+    H.send({ t: 'pool', words: five, src: { ...SRC, id: 'kb-cet4', name: '四级词书' }, title: '四级词书' });
+    await G.until((c) => c.state()?.count === 5 && c.state().title === '四级词书' && c.state().src.id === 'kb-cet4', '小刘看到换了题');
+    H.send({ t: 'start' });
+    const w = await G.until((c) => c.msgs.find((m) => m.t === 'words'), '开赛的题目');
+    assert.deepEqual(w.words.map((x) => x.key), five.map((x) => x.key), '第一局按发来的顺序');
+    await H.until((c) => c.state()?.src.cursor === 5, '房主看到位置挪到 5');
+    for (const c of [H, G]) c.ws.close();
+  });
+
   let battle;
-  await step('对战：开房间返回 kind=battle；查询给状态和人数；挑战的开始、交卷接口不能用', async () => {
+  await step('对战：开房间返回 kind=battle；查询给状态和人数；用生词本出题时看不到词库；开房时能定每局几个词', async () => {
     const r = await call('POST', '/api/challenges', { kind: 'battle', token: tok('a'), name: '老张', title: '周五对战', words: WORDS });
     assert.equal(r.status, 201, JSON.stringify(r.data));
     assert.equal(r.data.kind, 'battle');
@@ -194,7 +172,9 @@ try {
     battle = r.data.code;
     const info = await call('GET', `/api/challenges/${battle}?token=${tok('a')}`);
     assert.deepEqual([info.data.kind, info.data.state, info.data.players, info.data.max, info.data.joined], ['battle', 'lobby', 0, 8, false]);
-    assert.equal((await call('POST', `/api/challenges/${battle}/start`, { token: tok('a'), name: 'x' })).status, 409);
+    assert.deepEqual(info.data.src, { type: 'book' });
+    const two = await call('POST', '/api/challenges', { kind: 'battle', token: tok('a'), name: '老张', words: WORDS, per: 2 });
+    assert.deepEqual([two.status, two.data.count, two.data.pool], [201, 2, 3], '开房时选了每局 2 个词');
   });
 
   await step('对战连接：别的网站连不上；连上后能对时；同名加 #2；房主是发起人', async () => {
@@ -344,13 +324,14 @@ try {
     for (const c of [A, B, C2, E]) c.ws.close();
   });
 
-  await step(`过期：${TTL / 1000} 秒后（测试里改短了，正式是 7 天）查询返回 404，数据被删掉`, async () => {
+  await step(`过期：${TTL / 1000} 秒后（测试里改短了，正式是 1 天）查询返回 404，数据被删掉，连不上`, async () => {
     await sleep(Math.max(0, created + TTL + 1500 - Date.now()));
     const r = await call('GET', `/api/challenges/${code}`);
     assert.equal(r.status, 404);
     assert.match(r.data.error, /过期/);
-    const s = await call('POST', `/api/challenges/${code}/start`, { token: tok('d'), name: '迟到' });
-    assert.equal(s.status, 404);
+    const late = connect(code, tok('d'), '迟到');
+    await late.until((c) => c.closed || c.failed, '房间没了，连接被关掉');
+    assert.ok(!late.state(), '拿不到房间状态');
   });
 
   console.log(`\n${passed} 项全部通过`);
