@@ -322,3 +322,40 @@ test('大厅里原房主掉线，轮到自己当房主时提示一下', async ()
   assert.equal(h.element('#bt-start').hidden, false);
   assert.match(h.element('#bt-board').innerHTML, /老张.*掉线了/);
 });
+
+test('对战结束：大家看到“最常错的词”；只有发起人能点开每个人看错词', async () => {
+  const h = harness({ search: '?room=K7M2QX', info: { state: 'finished', joined: true } });
+  await h.flush();
+  h.ws().open();
+  h.ws().recv({ t: 'words', words: WORDS });
+  const fin = (owner) => state('finished', { owner, misses: [1, 2, 0], players: [
+    player({ name: '小王', me: true, rank: 1, idx: 3, done: 2, ms: 9000, acc: 0.9, finished: true, ...(owner ? { wrong: [1] } : {}) }),
+    player({ name: '老张', host: true, rank: 2, idx: 2, done: 0, ms: 4000, acc: 0.5, finished: true, cut: true, ...(owner ? { wrong: [0, 1] } : {}) })],
+  me: mine({ idx: 3, finished: true, rank: 1, marks: [{ ok: true }, { ok: false }, { ok: true }] }) });
+  h.ws().recv(fin(false));
+  assert.equal(h.element('#bt-hard').hidden, false);
+  assert.match(h.element('#bt-hard-list').innerHTML, /make up for.*2 人没拼出来.*apple.*1 人没拼出来/s);
+  assert.equal(h.element('#bt-hint').hidden, true);
+  assert.doesNotMatch(h.element('#bt-board').innerHTML, /data-open/, '不是发起人不能点开');
+
+  h.ws().recv(fin(true));
+  assert.equal(h.element('#bt-hint').hidden, false);
+  h.element('#bt-board').handlers.click({ type: 'click', target: { closest: () => ({ dataset: { open: '老张' } }) } });
+  assert.match(h.element('#bt-board').innerHTML, /没拼出来 2 个：<b>apple<\/b>.*<b>make up for<\/b>.*另有 1 个没拼到/);
+  h.ws().recv(fin(true));
+  assert.match(h.element('#bt-board').innerHTML, /另有 1 个没拼到/, '收到新状态后还展开着');
+
+  await h.element('#bt-hard-add').handlers.click();
+  const add = h.calls.find(([u]) => u === '/api/items/direct');
+  assert.deepEqual(plain(add[1]).items.map((w) => w.key), ['make up for', 'apple']);
+  assert.equal(h.element('#bt-hard-add').disabled, true);
+});
+
+test('对战没结束时不显示“最常错的词”', async () => {
+  const h = harness({ search: '?room=K7M2QX', info: { joined: true } });
+  await h.flush();
+  h.ws().open();
+  h.ws().recv(state('lobby'));
+  assert.equal(h.element('#bt-hard').hidden, true);
+  assert.equal(h.element('#bt-hint').hidden, true);
+});

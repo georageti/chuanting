@@ -22,7 +22,7 @@ function battleReset() {
     skew: 0, rtt: Infinity, synced: false, outbox: [], quit: false,
     tries: 0, opened: false, lastMsgAt: 0, pingTimer: 0, retryTimer: 0, ticker: 0,
     fatal: null, canRetry: false, notice: '', running: false, done: false, marks: null, wrong: null, added: false, prefetched: false,
-    closing: false,
+    closing: false, open: new Set(), hardAdded: false,
   });
 }
 battleReset();
@@ -306,9 +306,11 @@ function battleRow(p, st) {
   const cls = `row ch-row bt-row${p.me ? ' is-me' : ''}${p.online || st.state === 'finished' ? '' : ' is-off'}`;
   if (st.state === 'finished') {
     const flag = p.left ? '退出' : p.cut ? '没拼完' : '';
-    return `<div class="${cls}"><span class="ch-row__rank">${p.rank}</span>${name}<span class="ch-row__done">${p.done}/${st.count}</span>`
-      + `<span class="ch-row__time mono">${p.ms == null ? '—' : clock(p.ms)}</span>`
-      + `<span class="ch-row__acc muted">${flag || `${Math.round(p.acc * 100)}%`}</span></div>`;
+    const t = tapAttrs(p.wrong && p.id, BT.open); // 只有发起人拿得到 wrong，能点开看
+    return `<div class="${cls}${p.rank <= 3 ? ' is-top' : ''}${t.cls}"${t.attrs}><span class="ch-row__rank">${p.rank}</span>${name}`
+      + `<span class="ch-row__done">${p.done}/${st.count}</span><span class="ch-row__time mono">${p.ms == null ? '—' : clock(p.ms)}</span>`
+      + `<span class="ch-row__acc muted">${flag || `${Math.round(p.acc * 100)}%`}</span>${t.more}</div>`
+      + (t.open ? wrongLine(BT.words, p.wrong, st.count - p.idx) : '');
   }
   if (st.state === 'lobby') {
     const s = !p.online ? '<span class="muted">掉线了</span>' : p.host ? '' : p.ready ? '<span class="ok">准备好了</span>' : '<span class="muted">还没准备</span>';
@@ -361,6 +363,8 @@ function renderBattle() {
   $('#bt-count').textContent = !st ? '' : state === 'lobby' ? `${players.length}/${st.max} 人`
     : state === 'finished' ? `${players.length} 人` : `${players.filter((p) => p.finished).length}/${players.length} 人拼完`;
   $('#bt-board').innerHTML = st ? players.map((p) => battleRow(p, st)).join('') : '';
+  renderHard('bt', BT.words, fin ? st.misses : null, players.length, BT.hardAdded);
+  $('#bt-hint').hidden = !fin || !players.some((p) => p.wrong);
   battleTick();
 }
 
@@ -398,6 +402,10 @@ if (typeof document !== 'undefined' && $('#practice-battle')) {
   $('#bt-add-wrong').addEventListener('click', async () => {
     if (await addWordsToBook(BT.wrong || [])) { BT.added = true; renderBattle(); }
   });
+  $('#bt-hard-add').addEventListener('click', async () => {
+    if (await addWordsToBook(hardWords(BT.words, BT.st?.misses))) { BT.hardAdded = true; renderBattle(); }
+  });
+  for (const type of ['click', 'keydown']) $('#bt-board').addEventListener(type, (e) => toggleRow(e, BT.open, renderBattle, $('#bt-board')));
   $('#bt-copy').addEventListener('click', () => copyInvite(battleInvite()));
   $('#bt-sys-share').addEventListener('click', () => navigator.share?.({ title: '川听对战', text: battleInvite() }).catch(() => {}));
   $('#bt-leave').addEventListener('click', leaveBattle);

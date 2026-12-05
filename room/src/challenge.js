@@ -4,7 +4,9 @@
 // - 房间码 6 位，用去掉 0 O 1 I L 的字符；
 // - 计时以服务器为准：开始时记下时间，交卷时算用时；
 // - 排名先比拼完的词数，再比用时；正确率 = 正确按键数 ÷ 总按键数；
-// - 每个身份令牌只算第一次；同名的人自动加 #2、#3。
+// - 每个身份令牌只算第一次；同名的人自动加 #2、#3；
+// - 谁错了哪些词（2026-12-05 优化书第 5 条）：每个人的错词只给发起人看；“大家最常错的词”给发起人和交过卷的人看
+//   （还没拼的人看不到题目，免得提前知道考什么）。中途退出没拼到的词算没拼出来，但不算进“最常错”。
 
 export const CODE_CHARS = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
 export const CODE_LEN = 6;
@@ -75,16 +77,19 @@ export function uniqueName(name, taken) {
 }
 
 /**
- * 交卷：results 和题目一一对应，每项 {ok, mistakes, skipped}；keys = {ok, total} 是按键数。
- * 返回要存下的成绩（用时由调用方按服务器时间算好传进来）。
+ * 交卷：results 和题目一一对应，每项 {ok, mistakes, skipped, todo}；todo 是中途退出时没拼到的词（前端标的，旧版前端不标）。
+ * keys = {ok, total} 是按键数。返回要存下的成绩（用时由调用方按服务器时间算好传进来）：
+ * wrong 是没拼出来的词的序号（含没拼到的），reach 是拼到了第几个（第一个没拼到的词之前都算拼到了）。
  */
 export function score(words, results, keys, ms) {
   if (!Array.isArray(results) || results.length !== words.length) bad('交上来的结果和题目数量对不上');
   const clean = results.map((r) => ({
-    ok: r?.ok === true && r?.skipped !== true,
+    ok: r?.ok === true && r?.skipped !== true && r?.todo !== true,
     skipped: r?.skipped === true,
     mistakes: Math.max(0, Math.min(99, Math.floor(Number(r?.mistakes) || 0))),
+    todo: r?.todo === true,
   }));
+  const reach = clean.findIndex((r) => r.todo);
   const okKeys = Math.max(0, Math.floor(Number(keys?.ok) || 0));
   const totalKeys = Math.max(okKeys, Math.floor(Number(keys?.total) || 0));
   if (totalKeys > 100000) bad('按键数不对');
@@ -94,7 +99,21 @@ export function score(words, results, keys, ms) {
     ms: Math.max(0, Math.round(ms)),
     accuracy: totalKeys ? Math.round((okKeys / totalKeys) * 1000) / 1000 : 0,
     wrong: clean.map((r, i) => (r.ok ? -1 : i)).filter((i) => i >= 0),
+    reach: reach < 0 ? words.length : reach,
   };
+}
+
+/** 拼到了但没拼出来的词（没拼到的不算）。旧成绩没有 reach，当作全拼到了 */
+export function missedOf(result) {
+  const reach = result.reach ?? result.total;
+  return (result.wrong || []).filter((i) => i < reach);
+}
+
+/** 每个词有几个人没拼出来（拼到了才算）：返回和题目一样长的数组 */
+export function missCounts(count, results) {
+  const n = new Array(count).fill(0);
+  for (const r of results) for (const i of missedOf(r)) if (i >= 0 && i < count) n[i]++;
+  return n;
 }
 
 /** 排名：拼完的词多的在前；一样多比用时；再一样比谁先交卷 */
@@ -103,15 +122,29 @@ export function rank(attempts) {
     .sort((a, b) => b.result.done - a.result.done || a.result.ms - b.result.ms || a.finishedAt - b.finishedAt);
 }
 
-/** 给前端看的排行榜：不带身份令牌 */
-export function board(attempts, me = null) {
+/**
+ * 给前端看的排行榜：不带身份令牌。room 是房间的 meta（要它的题目和发起人）：
+ * 发起人看全部名次（不止前 50），每行带 wrong（拼到了没拼出来的词的序号）和 todo（没拼到几个）；
+ * 发起人和交过卷的人另外拿到题目 words 和每个词有几个人没拼出来 misses。
+ */
+export function board(attempts, me = null, room = null) {
   const ranked = rank(attempts);
-  const rows = ranked.slice(0, LIMITS.board).map((a, i) => ({
-    rank: i + 1, name: a.name, done: a.result.done, total: a.result.total, ms: a.result.ms,
-    accuracy: a.result.accuracy, at: a.finishedAt, me: !!me && a.token === me,
-  }));
+  const owner = !!me && !!room && room.creatorToken === me;
+  const rows = ranked.slice(0, owner ? LIMITS.players : LIMITS.board).map((a, i) => {
+    const row = { rank: i + 1, name: a.name, done: a.result.done, total: a.result.total, ms: a.result.ms,
+      accuracy: a.result.accuracy, at: a.finishedAt, me: !!me && a.token === me };
+    if (owner) {
+      row.wrong = missedOf(a.result);
+      row.todo = a.result.total - (a.result.reach ?? a.result.total);
+    }
+    return row;
+  });
   const mine = me ? attempts.find((a) => a.token === me) : null;
+  const extra = room && (owner || mine?.result)
+    ? { words: room.words, misses: missCounts(room.words.length, ranked.map((a) => a.result)) } : {};
   return {
+    ...extra,
+    owner,
     board: rows,
     finished: ranked.length,
     playing: attempts.filter((a) => !a.result).length,

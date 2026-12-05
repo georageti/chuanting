@@ -25,7 +25,7 @@ function harness({ search = '', confirmAnswer = true } = {}) {
     return elements.get(selector);
   };
   const calls = [];
-  const state = { startedAt: Date.now(), submitFails: 0, infoFails: 0, createFails: 0 };
+  const state = { startedAt: Date.now(), submitFails: 0, infoFails: 0, createFails: 0, infoExtra: {} };
   const json = (data, status = 200) => ({ ok: status < 400, status, headers: { get: () => 'application/json' }, json: async () => data });
   const info = (extra = {}) => ({ code: 'K7M2QX', kind: 'challenge', title: 'Unit 3', creator: '老张', count: 3,
     createdAt: 0, expireAt: Date.now() + 86400e3, board: [], finished: 0, playing: 0, me: null, ...extra });
@@ -40,7 +40,7 @@ function harness({ search = '', confirmAnswer = true } = {}) {
       }
       if (p.startsWith('/api/challenges/K7M2QX?token=')) {
         if (state.infoFails > 0) { state.infoFails--; throw new TypeError('network down'); }
-        return json(info());
+        return json(info(state.infoExtra));
       }
       if (p === '/api/challenges/K7M2QX/start') return json({ ...info(), words: WORDS, name: body.name, startedAt: state.startedAt, now: Date.now() });
       if (p === '/api/challenges/K7M2QX/submit') {
@@ -149,7 +149,8 @@ test('中途退出按当前进度交卷；交卷失败可以重交', async () =>
   assert.equal(h.CH.pending, null);
   const submits = h.room().filter(([u]) => u.endsWith('/submit'));
   assert.equal(submits.length, 4, '自动重试 3 次 + 手动重交 1 次');
-  assert.deepEqual(JSON.parse(JSON.stringify(submits[3][1].results)).map((r) => [r.ok, r.skipped]), [[true, false], [false, true], [false, true]]);
+  assert.deepEqual(JSON.parse(JSON.stringify(submits[3][1].results)).map((r) => [r.ok, r.skipped, !!r.todo]),
+    [[true, false, false], [false, true, true], [false, true, true]], '没拼到的标 todo，不算进“大家最常错的词”');
   assert.match(h.element('#ch-add-wrong').textContent, /2 个/);
 });
 
@@ -210,4 +211,56 @@ test('网络抖一下自动重试：查看和交卷各失败一次也能成功�
   await g.createChallenge({ label: 'Unit 3', items: [{ key: 'apple', kind: 'word', translation: '苹果' }] });
   assert.equal(g.room().filter(([u]) => u === '/api/challenges').length, 1, '发起只发一次');
   assert.equal(g.CH.code, null);
+});
+
+const tap = (open) => ({ type: 'click', target: { closest: () => ({ dataset: { open } }) } });
+
+test('发起人看错词：“最常错的词”能一键加进生词本；点一行展开看这个人没拼出来的词，刷新排名后还展开着', async () => {
+  const h = harness();
+  h.state.infoExtra = { owner: true, finished: 2, words: WORDS, misses: [2, 0, 1], board: [
+    { rank: 1, name: '小王', done: 1, total: 3, ms: 50000, accuracy: 0.9, me: false, wrong: [0, 2], todo: 0 },
+    { rank: 2, name: '小李', done: 0, total: 3, ms: 9000, accuracy: 0.5, me: false, wrong: [0], todo: 2 }] };
+  await h.openChallenge('K7M2QX');
+  assert.equal(h.element('#ch-hard').hidden, false);
+  assert.match(h.element('#ch-hard-list').innerHTML, /apple.*苹果.*2 人没拼出来.*banana.*1 人没拼出来/s);
+  assert.doesNotMatch(h.element('#ch-hard-list').innerHTML, /make up for/, '没人错的词不列');
+  assert.equal(h.element('#ch-hard-add').textContent, '把这 2 个加进生词本');
+  assert.equal(h.element('#ch-hint').hidden, false);
+  assert.match(h.element('#ch-board').innerHTML, /data-open="小王" role="button" tabindex="0" aria-expanded="false"/);
+  assert.match(h.element('#ch-board').innerHTML, /class="row ch-row is-top is-tap"/);
+  assert.doesNotMatch(h.element('#ch-board').innerHTML, /ch-wrong/);
+
+  h.element('#ch-board').handlers.click(tap('小李'));
+  assert.match(h.element('#ch-board').innerHTML, /data-open="小李" role="button" tabindex="0" aria-expanded="true"/);
+  assert.match(h.element('#ch-board').innerHTML, /没拼出来 1 个：<b>apple<\/b><span class="muted">（苹果）<\/span><span class="muted">；另有 2 个没拼到/);
+  await h.openChallenge('K7M2QX');
+  assert.match(h.element('#ch-board').innerHTML, /另有 2 个没拼到/, '刷新排名后还展开着');
+  h.element('#ch-board').handlers.keydown({ type: 'keydown', key: 'Enter', preventDefault() {}, target: tap('小李').target });
+  assert.doesNotMatch(h.element('#ch-board').innerHTML, /ch-wrong/, '回车收起');
+  h.element('#ch-board').handlers.click(tap('小王'));
+  assert.match(h.element('#ch-board').innerHTML, /没拼出来 2 个：<b>apple<\/b>.*<b>banana<\/b>/);
+
+  await h.element('#ch-hard-add').handlers.click();
+  const add = h.calls.find(([u]) => u === '/api/items/direct');
+  assert.deepEqual(JSON.parse(JSON.stringify(add[1])).items.map((w) => w.key), ['apple', 'banana']);
+  assert.equal(h.element('#ch-hard-add').textContent, '已加进生词本');
+  assert.equal(h.element('#ch-hard-add').disabled, true);
+});
+
+test('交过卷的人刷新页面：还能把自己没拼出来的词加进生词本；只有一个人交卷时不显示“最常错的词”；不能点开别人', async () => {
+  const h = harness();
+  h.state.infoExtra = { owner: false, finished: 1, words: WORDS, misses: [0, 1, 0],
+    board: [{ rank: 1, name: '小王', done: 2, total: 3, ms: 61234, accuracy: 1, me: true }],
+    me: { name: '小王', finished: true, rank: 1, result: { done: 2, total: 3, ms: 61234, accuracy: 1, wrong: [1], reach: 3 } } };
+  await h.openChallenge('K7M2QX');
+  assert.equal(h.element('#ch-hard').hidden, true, '只有自己交卷，“最常错的词”就是自己的错词，不重复显示');
+  assert.equal(h.element('#ch-hint').hidden, true);
+  assert.doesNotMatch(h.element('#ch-board').innerHTML, /data-open/);
+  assert.equal(h.element('#ch-add-wrong').hidden, false);
+  assert.match(h.element('#ch-add-wrong').textContent, /1 个/);
+  await h.element('#ch-add-wrong').handlers.click();
+  const add = h.calls.find(([u]) => u === '/api/items/direct');
+  assert.deepEqual(JSON.parse(JSON.stringify(add[1])).items.map((w) => w.key), ['make up for']);
+  await h.openChallenge('K7M2QX');
+  assert.equal(h.element('#ch-add-wrong').hidden, true, '加过了，刷新排名后不再出现');
 });

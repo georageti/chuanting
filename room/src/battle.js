@@ -6,7 +6,8 @@
 // - 大厅里房主掉线 15 秒，房主交给最早进来、还在线的人；大厅里掉线 30 秒的人让出名额；
 // - 排名：先比拼出来的词数，再比用时（拼完的按最后一个词的时间，没拼完的按拼到的最后一个词的时间），再比谁先进房间。
 // 房间数据（meta）是一个普通对象，players 以身份令牌为键；给前端看的一律用随机的 pid，不带令牌。
-import { BadRequest, uniqueName, DAY } from './challenge.js';
+// 结束后：大家都拿到每个词有几个人没拼出来（misses）；每个人错了哪些词（wrong）只给发起人看（和挑战一样）。
+import { BadRequest, uniqueName, DAY, missCounts } from './challenge.js';
 
 export const BATTLE_TTL = DAY;
 export const DEFAULTS = { countdown: 3500, grace: 60000, hostGrace: 15000, lobbyDrop: 30000, raceDrop: 60000, maxPlayers: 8 };
@@ -169,6 +170,13 @@ export function stats(p) {
   return { done, ms: p.doneAt ?? p.lastAt, acc: p.keys.total ? Math.round((p.keys.ok / p.keys.total) * 1000) / 1000 : 0 };
 }
 
+/** 拼到了但没拼出来的词的序号（没拼到的不算） */
+export function wrongOf(p) {
+  const out = [];
+  for (let i = 0; i < p.idx; i++) if (!p.marks[i]?.ok) out.push(i);
+  return out;
+}
+
 const msKey = (x) => (x.ms == null ? Number.MAX_SAFE_INTEGER : x.ms);
 export function ranked(m) {
   return list(m).map((p) => ({ p, ...stats(p) }))
@@ -179,16 +187,20 @@ export function ranked(m) {
 export function snapshot(m, token, now, cfg) {
   const order = ranked(m);
   const rankOf = new Map(order.map((x, i) => [x.p.token, i + 1]));
-  const players = (m.state === 'finished' ? order.map((x) => x.p) : list(m).sort((a, b) => a.joinedAt - b.joinedAt)).map((p) => {
+  const fin = m.state === 'finished', owner = !!token && token === m.creatorToken;
+  const players = (fin ? order.map((x) => x.p) : list(m).sort((a, b) => a.joinedAt - b.joinedAt)).map((p) => {
     const s = stats(p);
-    return { id: p.pid, name: p.name, host: p.token === m.host, me: p.token === token, online: p.online, ready: p.ready,
+    const row = { id: p.pid, name: p.name, host: p.token === m.host, me: p.token === token, online: p.online, ready: p.ready,
       idx: p.idx, done: s.done, finished: p.finished, left: p.left, cut: p.cut, ms: s.ms, acc: s.acc,
-      rank: m.state === 'finished' ? rankOf.get(p.token) : null };
+      rank: fin ? rankOf.get(p.token) : null };
+    if (fin && owner) row.wrong = wrongOf(p);
+    return row;
   });
   const p = m.players[token];
   return {
     t: 'state', kind: 'battle', code: m.code, title: m.title, creator: m.creator, count: m.words.length, max: cfg.maxPlayers,
-    state: m.state, now, startAt: m.startAt, graceEndAt: m.graceEndAt, expireAt: m.expireAt, players,
+    state: m.state, now, startAt: m.startAt, graceEndAt: m.graceEndAt, expireAt: m.expireAt, players, owner,
+    misses: fin ? missCounts(m.words.length, list(m).map((p) => ({ wrong: wrongOf(p), reach: p.idx }))) : null,
     me: p ? { id: p.pid, name: p.name, host: p.token === m.host, idx: p.idx, marks: p.marks, keys: p.keys, finished: p.finished,
       rank: m.state === 'finished' ? rankOf.get(token) : null } : null,
   };

@@ -178,6 +178,11 @@
         </div>
         <p class="ch-wx" id="ch-wx" hidden>在微信里也能玩，但这里的生词本和手机浏览器里的不互通。想把词存下来，点右上角“…”→“在浏览器打开”。</p>
       </div>
+      <div class="ui-panel ch-hard" id="ch-hard" hidden>
+        <div class="ch-share__k">大家最常错的词 <span id="ch-hard-sub"></span></div>
+        <ol class="ch-hard__list" id="ch-hard-list"></ol>
+        <div class="btn-row"><button class="btn btn--secondary" id="ch-hard-add">把这些词加进生词本</button></div>
+      </div>
       <div class="ui-panel ch-share" id="ch-share">
         <div class="ch-share__k">邀请朋友</div>
         <div class="ch-share__code"><span class="mono" id="ch-code"></span><span class="muted" id="ch-expire"></span></div>
@@ -188,6 +193,7 @@
         <p class="muted ch-share__tip">邀请里有链接和挑战码。朋友用手机浏览器打开链接，或者在川听首页输入挑战码。</p>
       </div>
       <h2 class="group-title">排行榜 <span class="muted" id="ch-count"></span></h2>
+      <p class="muted ch-hint" id="ch-hint" hidden>点一行展开，看这个人没拼出来的词。每个人的错词只有你（发起人）看得到。</p>
       <div class="list ch-board" id="ch-board"></div>
     </div>
 
@@ -214,6 +220,11 @@
         <div id="bt-after" class="btn-row" hidden><button class="btn btn--primary" id="bt-add-wrong">把没拼出来的加进生词本</button></div>
         <p class="ch-wx" id="bt-wx" hidden>在微信里也能玩，但这里的生词本和手机浏览器里的不互通。想把词存下来，点右上角“…”→“在浏览器打开”。</p>
       </div>
+      <div class="ui-panel ch-hard" id="bt-hard" hidden>
+        <div class="ch-share__k">大家最常错的词 <span id="bt-hard-sub"></span></div>
+        <ol class="ch-hard__list" id="bt-hard-list"></ol>
+        <div class="btn-row"><button class="btn btn--secondary" id="bt-hard-add">把这些词加进生词本</button></div>
+      </div>
       <div class="ui-panel ch-share" id="bt-share" hidden>
         <div class="ch-share__k">叫朋友来</div>
         <div class="ch-share__code"><span class="mono" id="bt-code"></span><span class="muted">房主点开始以后就进不来了</span></div>
@@ -224,6 +235,7 @@
         <p class="muted ch-share__tip">邀请里有链接和房间码。朋友用手机浏览器打开链接，或者在川听首页输入房间码。</p>
       </div>
       <h2 class="group-title"><span id="bt-board-k">选手</span> <span class="muted" id="bt-count"></span></h2>
+      <p class="muted ch-hint" id="bt-hint" hidden>点一行展开，看这个人没拼出来的词。每个人的错词只有你（发起人）看得到。</p>
       <div class="list ch-board" id="bt-board"></div>
     </div>
 

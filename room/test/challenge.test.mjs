@@ -45,7 +45,12 @@ test('昵称：去控制字符、按字截断；同名加 #2', () => {
 test('计分：跳过的不算完成；正确率按按键算；数量对不上就拒收', () => {
   const words = C.cleanWords([{ key: 'apple' }, { key: 'banana' }, { key: 'cherry' }]);
   const s = C.score(words, [{ ok: true, mistakes: 0 }, { ok: true, skipped: true }, { ok: false, mistakes: 3 }], { ok: 18, total: 20 }, 12345.6);
-  assert.deepEqual(s, { done: 1, total: 3, ms: 12346, accuracy: 0.9, wrong: [1, 2] });
+  assert.deepEqual(s, { done: 1, total: 3, ms: 12346, accuracy: 0.9, wrong: [1, 2], reach: 3 });
+  // 中途退出：没拼到的词前端标 todo，算没拼出来，但记下拼到了第几个
+  const q = C.score(words, [{ ok: false, mistakes: 3 }, { ok: true, todo: true }, { ok: false, skipped: true, todo: true }], {}, 1);
+  assert.deepEqual([q.done, q.wrong, q.reach], [0, [0, 1, 2], 1]);
+  assert.deepEqual(C.missedOf(q), [0]);
+  assert.deepEqual(C.missedOf({ total: 3, wrong: [1, 2] }), [1, 2], '旧成绩没有 reach，当作全拼到了');
   assert.throws(() => C.score(words, [{ ok: true }], {}, 1), /对不上/);
   assert.equal(C.score(words, [{}, {}, {}], { ok: 5, total: 2 }, 1).accuracy, 1, '正确数不会超过总数');
   assert.equal(C.score(words, [{}, {}, {}], {}, 1).accuracy, 0);
@@ -64,4 +69,35 @@ test('排名：先比拼完的词数，再比用时，再比谁先交；排行�
   assert.ok(!JSON.stringify(b).includes('t1'), '不泄露别人的令牌');
   assert.equal(C.board(all, 't5').me.finished, false);
   assert.equal(C.board(all).me, null);
+});
+
+test('错词：每个人的错词只给发起人；“最常错的词”给发起人和交过卷的人，还没拼的人拿不到题目', () => {
+  const words = C.cleanWords([{ key: 'apple' }, { key: 'banana' }, { key: 'cherry' }]);
+  const room = { words, creatorToken: 'boss' };
+  const a = (token, name, results, finishedAt) => ({ token, name, startedAt: 0, finishedAt,
+    result: results ? C.score(words, results, {}, finishedAt * 1000) : null });
+  const all = [
+    a('t1', '甲', [{ ok: false }, { ok: true }, { ok: false }], 3),
+    a('t2', '乙', [{ ok: false, skipped: true }, { ok: true, todo: true }, { ok: false, todo: true }], 1), // 拼了 1 个就退出
+    a('t3', '丙'), // 还在拼
+  ];
+  const boss = C.board(all, 'boss', room);
+  assert.equal(boss.owner, true);
+  assert.deepEqual(boss.misses, [2, 0, 1], '乙没拼到的 cherry 不算');
+  assert.deepEqual(boss.words.map((w) => w.key), ['apple', 'banana', 'cherry']);
+  assert.deepEqual(boss.board.map((r) => [r.name, r.wrong, r.todo]), [['甲', [0, 2], 0], ['乙', [0], 2]]);
+  const done = C.board(all, 't1', room);
+  assert.equal(done.owner, false);
+  assert.deepEqual(done.misses, [2, 0, 1]);
+  assert.ok(done.board.every((r) => r.wrong === undefined), '交过卷的人看不到别人错了哪些词');
+  assert.deepEqual(done.me.result.wrong, [0, 2], '自己的错词照旧在 me 里');
+  for (const who of ['t3', 'stranger', null]) {
+    const b = C.board(all, who, room);
+    assert.equal(b.words, undefined, `${who} 还没拼，看不到题目`);
+    assert.equal(b.misses, undefined);
+  }
+  // 发起人看全部名次，不止前 50 个
+  const many = Array.from({ length: 60 }, (_, i) => a(`p${i}`, `人${i}`, [{ ok: true }, { ok: true }, { ok: true }], i + 1));
+  assert.equal(C.board(many, 'boss', room).board.length, 60);
+  assert.equal(C.board(many, 'p0', room).board.length, C.LIMITS.board);
 });

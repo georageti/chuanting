@@ -144,6 +144,29 @@ test('排名：先比拼出来的词数，再比用时；状态里不带任何�
   assert.deepEqual(s.me.keys, { ok: 4, total: 5 }, '重连后接着数按键');
 });
 
+test('结束后：大家拿到每个词几个人没拼出来（没拼到的不算）；每人错了哪些词只给发起人', () => {
+  const m = room(0);
+  for (const [c, t] of [['a', 0], ['b', 1], ['c', 2]]) B.join(m, { token: tok(c), name: c, now: t }, cfg);
+  B.handle(m, tok('a'), { t: 'start' }, 0, cfg);
+  B.tick(m, m.startAt, cfg);
+  const t0 = m.startAt;
+  for (const [i, ok] of [[0, false], [1, true], [2, false]]) B.handle(m, tok('a'), word(i, ok), t0 + 1000 * (i + 1), cfg);
+  for (const [i, ok] of [[0, false], [1, false]]) B.handle(m, tok('b'), word(i, ok, { skipped: !ok }), t0 + 1000 * (i + 1), cfg);
+  B.handle(m, tok('c'), { t: 'quit' }, t0 + 500, cfg); // c 一个没拼就退出：不算进“最常错”
+  assert.equal(B.snapshot(m, tok('a'), t0 + 4000, cfg).misses, null, '没结束不给');
+  assert.equal(B.snapshot(m, tok('a'), t0 + 4000, cfg).players[0].wrong, undefined);
+  B.tick(m, m.graceEndAt, cfg);
+  assert.equal(m.state, 'finished');
+  const owner = B.snapshot(m, tok('a'), m.graceEndAt, cfg);
+  assert.deepEqual(owner.misses, [2, 1, 1]);
+  assert.equal(owner.owner, true);
+  assert.deepEqual(Object.fromEntries(owner.players.map((p) => [p.name, p.wrong])), { a: [0, 2], b: [0, 1], c: [] });
+  const other = B.snapshot(m, tok('b'), m.graceEndAt, cfg);
+  assert.deepEqual(other.misses, [2, 1, 1]);
+  assert.equal(other.owner, false);
+  assert.ok(other.players.every((p) => p.wrong === undefined), '别人看不到每个人错了哪些词');
+});
+
 test('消息校验：不在房间里、看不懂的消息、结束后再交都给出原因', () => {
   const m = room(0);
   B.join(m, { token: tok('a'), name: 'A', now: 0 }, cfg);

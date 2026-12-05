@@ -455,13 +455,30 @@ input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent);
 .ch-row { gap: var(--s-4); }
 .ch-row.is-me { background: var(--tint); }
 .ch-row__rank { width: 2em; font: 600 var(--t-lead)/1 var(--font-display); color: var(--muted); }
-.ch-row:nth-child(-n+3) .ch-row__rank { color: var(--accent-text); }
+.ch-row.is-top .ch-row__rank { color: var(--accent-text); }
+/* 发起人能点开一行看错词；展开的那行和上面连在一起，不画分隔线 */
+.ch-row.is-tap { cursor: pointer; }
+.ch-row.is-tap:hover { background: var(--fill-2); }
+.ch-row.is-me.is-tap:hover { background: color-mix(in oklab, var(--accent) 18%, var(--card)); }
+.ch-row__more { width: 1em; color: var(--muted); text-align: center; transition: transform .15s; }
+.ch-row.is-open .ch-row__more { transform: rotate(90deg); }
+.list > .ch-wrong { border-top: 0; padding: 0 var(--s-5) var(--s-4) calc(var(--s-5) + 2em + var(--s-4)); font-size: var(--t-small); line-height: 1.8; }
+.ch-wrong b { font-weight: 600; }
+.ch-hint { margin: calc(-1 * var(--s-1)) var(--s-1) var(--s-3); font-size: var(--t-small); }
+.ch-hard { margin-top: var(--s-4); padding: var(--s-5) var(--s-6); }
+.ch-hard__list { display: grid; gap: var(--s-2); margin: var(--s-3) 0 0; padding: 0; list-style: none; }
+.ch-hard__list li { display: flex; align-items: baseline; gap: var(--s-3); min-width: 0; }
+.ch-hard__w { font-weight: 600; white-space: nowrap; }
+.ch-hard__m { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--t-small); color: var(--muted); }
+.ch-hard__n { font-size: var(--t-small); color: var(--muted); white-space: nowrap; }
+.ch-hard .btn-row { margin-top: var(--s-4); }
 .ch-row__name { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--s-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ch-row__done { min-width: 3.5em; text-align: right; font-weight: 600; }
 .ch-row__time { min-width: 4.5em; text-align: right; }
 .ch-row__acc { min-width: 3em; text-align: right; font-size: var(--t-small); }
 @media (max-width: 520px) {
-  .ch-panel, .ch-share { padding: var(--s-5); }
+  .ch-panel, .ch-share, .ch-hard { padding: var(--s-5); }
+  .list > .ch-wrong { padding-left: calc(var(--s-4) + 2em + var(--s-3)); padding-right: var(--s-4); }
   .ch-row { gap: var(--s-3); padding-inline: var(--s-4); }
   .ch-row__acc { display: none; }
   .ch-name { width: 100%; }

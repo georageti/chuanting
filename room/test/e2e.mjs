@@ -141,7 +141,7 @@ try {
     assert.equal(again.data.me.result.done, 1, '第二次交卷不改成绩');
     const restart = await call('POST', `/api/challenges/${code}/start`, { token: tok('a'), name: '小王' });
     assert.equal(restart.data.already, true);
-    assert.equal(restart.data.words, undefined);
+    assert.equal(restart.data.words.length, 3, '交过卷的人能拿到题目（用来显示错词），开始前的人拿不到');
     const noStart = await call('POST', `/api/challenges/${code}/submit`, { token: tok('c'), results: [{}, {}, {}], keys: {} });
     assert.equal(noStart.status, 409);
   });
@@ -151,6 +151,19 @@ try {
     const r = await call('GET', `/api/challenges/${code}`);
     assert.deepEqual(r.data.board.map((x) => [x.rank, x.name, x.done]), [[1, '小王#2', 2], [2, '小王', 1]]);
     assert.ok(!JSON.stringify(r.data).includes(tok('a')));
+    assert.equal(r.data.words, undefined, '不带令牌的看不到题目和错词');
+  });
+
+  await step('错词：发起人看到每个人错了哪些词；交过卷的人只看到“最常错的词”', async () => {
+    const boss = await call('GET', `/api/challenges/${code}?token=${tok('a')}`);
+    assert.equal(boss.data.owner, true);
+    assert.deepEqual(boss.data.board.map((x) => [x.name, x.wrong]), [['小王#2', [2]], ['小王', [1, 2]]]);
+    assert.deepEqual(boss.data.misses, [0, 1, 2]);
+    assert.deepEqual(boss.data.words.map((w) => w.key), WORDS.map((w) => w.key));
+    const b = await call('GET', `/api/challenges/${code}?token=${tok('b')}`);
+    assert.equal(b.data.owner, false);
+    assert.deepEqual(b.data.misses, [0, 1, 2]);
+    assert.ok(b.data.board.every((x) => x.wrong === undefined));
   });
 
   await step('超限被拒：101 个词、整句、超过 64KB、坏令牌、不存在的码', async () => {
@@ -272,6 +285,10 @@ try {
     assert.equal(end.players[2].cut, true, 'C 没拼完，按进度算');
     assert.equal(end.me.rank, 3);
     assert.equal(A.state().me.rank, 1);
+    assert.deepEqual(end.misses, [1, 1, 0], '小王#2 跳过了第 1 个，小王第 2 个没拼出来；小王#2 没拼到的第 2、3 个不算');
+    assert.ok(end.players.every((p) => p.wrong === undefined), '不是发起人看不到每个人的错词');
+    const boss = await A.until((c) => c.state()?.state === 'finished' && c.state(), '老张看到结束');
+    assert.deepEqual(boss.players.map((p) => [p.name, p.wrong]), [['老张', []], ['小王', [1]], ['小王#2', [0]]]);
     const info = await call('GET', `/api/challenges/${battle}`);
     assert.equal(info.data.state, 'finished');
     for (const c of [A, B, C2]) c.ws.close();

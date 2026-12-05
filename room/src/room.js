@@ -97,7 +97,7 @@ export class RoomDO extends DurableObject {
     if (!m) return gone();
     // 对战：告诉前端“你是不是已经在房间里了”（刷新页面后直接连回去，不用再填名字）
     if (m.kind === 'battle') return { status: 200, body: { ...publicMeta(m), joined: !!(token && m.players[token]) } };
-    return { status: 200, body: { ...publicMeta(m), ...C.board(await this.#attempts(), token) } };
+    return { status: 200, body: { ...publicMeta(m), ...C.board(await this.#attempts(), token, m) } };
   }); }
 
   /** 挑战开始：服务器记下开始时间。交过卷的直接返回成绩；开始了没交卷的（刷新了页面）沿用原来的开始时间 */
@@ -107,7 +107,7 @@ export class RoomDO extends DurableObject {
     if (m.kind === 'battle') return { status: 409, error: '这是实时对战，进房间和大家一起开始' };
     const key = `a:${token}`;
     let a = await this.ctx.storage.get(key);
-    if (a?.result) return { status: 200, body: { ...publicMeta(m), already: true, ...C.board(await this.#attempts(), token) } };
+    if (a?.result) return { status: 200, body: { ...publicMeta(m), already: true, ...C.board(await this.#attempts(), token, m) } };
     if (!a) {
       const all = await this.#attempts();
       if (all.length >= C.LIMITS.players) return { status: 403, error: '这个挑战的人数已满' };
@@ -131,7 +131,7 @@ export class RoomDO extends DurableObject {
       a.finishedAt = now;
       await this.ctx.storage.put(key, a);
     }
-    return { status: 200, body: { ...publicMeta(m), ...C.board(await this.#attempts(), token) } };
+    return { status: 200, body: { ...publicMeta(m), ...C.board(await this.#attempts(), token, m) } };
   }); }
 
   // ---------- 实时对战：WebSocket ----------

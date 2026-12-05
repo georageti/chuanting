@@ -5,7 +5,9 @@
 // 挑战复用纯单词模式的拼写界面（P.challenge 不为空时）：不能偷看，“不会”变成“跳过”，不写复习记录。
 'use strict';
 
-const CH = { code: null, info: null, timer: 0, submitting: false, pending: null, wrong: [], rid: null };
+// open：发起人点开了哪几行（按名字，同一个挑战里名字不重复）；hardAdded：“最常错的词”加过了；wrongAdded：哪个挑战的错词加过了
+const CH = { code: null, info: null, timer: 0, submitting: false, pending: null, wrong: [], rid: null,
+  open: new Set(), hardAdded: false, wrongAdded: null };
 const ROOM_CODE_CHARS = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
 const SPOKEN_PH = { sb: 'somebody', sth: 'something', "sb's": "somebody's", "sth's": "something's" };
 const WECHAT = typeof navigator !== 'undefined' && /MicroMessenger/i.test(navigator.userAgent || '');
@@ -115,6 +117,7 @@ function showChallengeView() {
 }
 
 async function openChallenge(code) {
+  if (CH.code !== code) { CH.open = new Set(); CH.hardAdded = false; } // “刷新排名”时保留展开的行
   CH.code = code;
   CH.info = null;
   CH.wrong = [];
@@ -132,6 +135,10 @@ async function openChallenge(code) {
     if (CH.code !== code) return; // 等的时候已经离开了
     if (info.kind === 'battle') { CH.code = null; return openBattle(code, info); }
     CH.info = info;
+    // 刷新页面后，交过卷的人照样能把自己没拼出来的词加进生词本（服务器给了题目和自己的错词）
+    if (!CH.wrong.length && CH.wrongAdded !== code && info.me?.result && info.words) {
+      CH.wrong = info.me.result.wrong.map((k) => info.words[k]).filter(Boolean);
+    }
     renderChallenge();
   } catch (e) {
     $('#ch-title').textContent = '打不开这个房间';
@@ -170,11 +177,68 @@ function renderChallenge() {
   $('#ch-expire').textContent = leftText(i.expireAt);
   $('#ch-sys-share').hidden = !navigator.share;
   $('#ch-count').textContent = `${i.finished} 人完成${i.playing ? ` · ${i.playing} 人还在拼` : ''}`;
-  $('#ch-board').innerHTML = i.board.length ? i.board.map((b) => `<div class="row ch-row${b.me ? ' is-me' : ''}">`
-    + `<span class="ch-row__rank">${b.rank}</span><span class="ch-row__name">${esc(b.name)}${b.me ? '<span class="chip chip--accent">我</span>' : ''}</span>`
-    + `<span class="ch-row__done">${b.done}/${b.total}</span><span class="ch-row__time mono">${clock(b.ms)}</span>`
-    + `<span class="ch-row__acc muted">${Math.round(b.accuracy * 100)}%</span></div>`).join('')
+  renderHard('ch', i.words, i.misses, i.finished, CH.hardAdded);
+  $('#ch-hint').hidden = !i.board.some((b) => b.wrong);
+  $('#ch-board').innerHTML = i.board.length ? i.board.map((b) => {
+    const t = tapAttrs(b.wrong && b.name, CH.open);
+    return `<div class="row ch-row${b.me ? ' is-me' : ''}${b.rank <= 3 ? ' is-top' : ''}${t.cls}"${t.attrs}>`
+      + `<span class="ch-row__rank">${b.rank}</span><span class="ch-row__name">${esc(b.name)}${b.me ? '<span class="chip chip--accent">我</span>' : ''}</span>`
+      + `<span class="ch-row__done">${b.done}/${b.total}</span><span class="ch-row__time mono">${clock(b.ms)}</span>`
+      + `<span class="ch-row__acc muted">${Math.round(b.accuracy * 100)}%</span>${t.more}</div>`
+      + (t.open ? wrongLine(i.words, b.wrong, b.todo) : '');
+  }).join('')
     : '<div class="empty-row">还没有人交卷，你来当第一个。</div>';
+}
+
+// ---------- 错词（2026-12-05 优化书第 5 条）：“大家最常错的词”发起人和拼完的人都能看；每个人错了哪些词只有发起人能看 ----------
+/** misses[i] 是第 i 个词有几个人没拼出来（服务器算好的，没拼到的不算）：按人数取前 max 个 */
+function hardWords(words, misses, max = 10) {
+  if (!words || !misses) return [];
+  return misses.map((n, i) => ({ n, i })).filter((x) => x.n > 0 && words[x.i])
+    .sort((a, b) => b.n - a.n || a.i - b.i).slice(0, max).map((x) => ({ ...words[x.i], n: x.n }));
+}
+
+/** 画“大家最常错的词”（pre 是 ch 挑战或 bt 对战）。至少两个人拼完才画：只有一个人的话就是他自己的错词 */
+function renderHard(pre, words, misses, people, added) {
+  const list = people >= 2 ? hardWords(words, misses) : [];
+  $(`#${pre}-hard`).hidden = !list.length;
+  if (!list.length) return;
+  $(`#${pre}-hard-sub`).textContent = `· 共 ${people} 人`;
+  $(`#${pre}-hard-list`).innerHTML = list.map((w) => `<li><span class="ch-hard__w">${esc(w.key)}</span>`
+    + `<span class="ch-hard__m">${esc(w.meaning || '')}</span><span class="ch-hard__n">${w.n} 人没拼出来</span></li>`).join('');
+  $(`#${pre}-hard-add`).textContent = added ? '已加进生词本' : `把这 ${list.length} 个加进生词本`;
+  $(`#${pre}-hard-add`).disabled = !!added;
+}
+
+/** 排行榜的一行能不能点开（key 为空就不能）：返回要加的 class、属性、箭头，以及现在是不是展开的 */
+function tapAttrs(key, open) {
+  if (!key) return { cls: '', attrs: '', more: '', open: false };
+  const on = open.has(key);
+  return { cls: ` is-tap${on ? ' is-open' : ''}`, attrs: ` data-open="${esc(key)}" role="button" tabindex="0" aria-expanded="${on}"`,
+    more: '<span class="ch-row__more" aria-hidden="true">›</span>', open: on };
+}
+
+/** 展开的那行：拼到了但没拼出来的词，和没拼到几个 */
+function wrongLine(words, wrong, todo) {
+  const list = (wrong || []).map((k) => words?.[k]).filter(Boolean);
+  const head = list.length ? `没拼出来 ${list.length} 个：${list.map((w) => `<b>${esc(w.key)}</b>`
+    + (w.meaning ? `<span class="muted">（${esc(w.meaning)}）</span>` : '')).join('、')}`
+    : todo > 0 ? '拼到的词都拼出来了' : '全部拼出来了';
+  return `<div class="ch-wrong">${head}${todo > 0 ? `<span class="muted">；另有 ${todo} 个没拼到</span>` : ''}</div>`;
+}
+
+/** 点一行（或在这行上按回车、空格）展开、收起，再画一遍并把焦点放回这一行 */
+function toggleRow(e, open, render, board) {
+  const r = e.target.closest?.('[data-open]');
+  if (!r) return;
+  if (e.type === 'keydown') {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    e.preventDefault();
+  }
+  const key = r.dataset.open;
+  if (open.has(key)) open.delete(key); else open.add(key);
+  render();
+  if (e.type === 'keydown' && typeof CSS !== 'undefined') board.querySelector(`[data-open="${CSS.escape(key)}"]`)?.focus();
 }
 
 // ---------- 开始、拼写、交卷 ----------
@@ -241,7 +305,8 @@ async function challengeDone() {
   clearInterval(CH.timer);
   Audio_.stop();
   TypeInput.blur();
-  const results = ch.words.map((w, i) => ch.marks[i] || { ok: false, skipped: true, mistakes: 0 });
+  // 中途退出时没拼到的词标 todo：算没拼出来，但服务器不把它算进“大家最常错的词”
+  const results = ch.words.map((w, i) => ch.marks[i] || { ok: false, skipped: true, mistakes: 0, todo: true });
   CH.pending = { code: ch.code, results, keys: { ok: ch.keyOk, total: ch.keyTotal } };
   CH.wrong = results.map((x, i) => (x.ok ? null : ch.words[i])).filter(Boolean);
   P.token++;
@@ -295,6 +360,7 @@ async function addWordsToBook(list) {
 async function addWrongToBook() {
   if (!(await addWordsToBook(CH.wrong))) return;
   CH.wrong = [];
+  CH.wrongAdded = CH.code;
   renderChallenge();
 }
 
@@ -336,6 +402,10 @@ if (typeof document !== 'undefined' && $('#practice-challenge')) {
   $('#ch-name').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); startChallenge(); } });
   $('#ch-refresh').addEventListener('click', () => (CH.pending ? submitChallenge() : openChallenge(CH.code)));
   $('#ch-add-wrong').addEventListener('click', addWrongToBook);
+  $('#ch-hard-add').addEventListener('click', async () => {
+    if (await addWordsToBook(hardWords(CH.info?.words, CH.info?.misses))) { CH.hardAdded = true; renderChallenge(); }
+  });
+  for (const type of ['click', 'keydown']) $('#ch-board').addEventListener(type, (e) => toggleRow(e, CH.open, renderChallenge, $('#ch-board')));
   $('#ch-copy').addEventListener('click', () => copyInvite());
   $('#ch-sys-share').addEventListener('click', () => navigator.share?.({ title: '川听挑战', text: inviteText() }).catch(() => {}));
   $('#ch-leave').addEventListener('click', leaveChallenge);
