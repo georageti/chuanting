@@ -5,6 +5,8 @@
 // 连接：WebSocket 连 ROOM_BASE 的 /api/challenges/:code/ws。连上先对时（发 3 次，取往返最快的一次估算时钟差），
 // 之后每 25 秒发一次 "ping"（服务器自动回 "pong"，不用唤醒房间）；一分钟没有任何回音就当断了。
 // 断了按 1、2、4、8 秒重连；还没被服务器确认的成绩留在 outbox 里，连上后重发（服务器按顺序收，重复的不会多算）。
+// 再来一局：结束后房主点“再来一局”，服务器把房间带回大厅、局数 round 加一；这边看到局数变了就清掉上一局的东西。
+// 结束以后也保持连接（断了照样重连），才收得到下一局。
 'use strict';
 
 const BT = {};
@@ -22,7 +24,7 @@ function battleReset() {
     skew: 0, rtt: Infinity, synced: false, outbox: [], quit: false,
     tries: 0, opened: false, lastMsgAt: 0, pingTimer: 0, retryTimer: 0, ticker: 0,
     fatal: null, canRetry: false, notice: '', running: false, done: false, marks: null, wrong: null, added: false, prefetched: false,
-    closing: false, open: new Set(), hardAdded: false,
+    closing: false, open: new Set(), hardAdded: false, round: null, wordsRound: null,
   });
 }
 battleReset();
@@ -132,8 +134,6 @@ function battleClosed(code) {
   if (code === BT_CLOSE.replaced) Object.assign(BT, { fatal: '你在别的页面打开了这个房间，这里先断开了。', canRetry: true });
   else if (code === BT_CLOSE.refused || code === BT_CLOSE.gone) {
     Object.assign(BT, { fatal: BT.fatal || (code === BT_CLOSE.gone ? '这个房间不存在，或者已经过期了' : '进不了这个房间'), canRetry: false });
-  } else if (BT.st?.state === 'finished' && !BT.running) {
-    return; // 已经出了名次，不用再连
   } else {
     battleRetry();
     return;
@@ -157,6 +157,7 @@ function battleMessage(raw) {
     }
   } else if (m.t === 'words') {
     BT.words = m.words;
+    BT.wordsRound = m.round || null;
   } else if (m.t === 'error') {
     if (m.fatal) { Object.assign(BT, { fatal: m.error, canRetry: false }); renderBattle(); } else toast(m.error, 4000);
   } else if (m.t === 'state') {
@@ -166,6 +167,9 @@ function battleMessage(raw) {
 
 function battleState(st) {
   const prev = BT.st;
+  const round = st.round || 1;
+  if (BT.round != null && round !== BT.round) battleNewRound(st);
+  BT.round = round;
   if (!BT.synced) BT.skew = st.now - Date.now(); // 还没对上时钟时，先用状态里的服务器时间粗估
   BT.st = st;
   if (st.me) BT.outbox = BT.outbox.filter((m) => m.i >= st.me.idx); // 服务器已经算上的不用再发
@@ -178,6 +182,16 @@ function battleState(st) {
   if (st.state === 'finished' && BT.running) { battleRunEnd(P.challenge?.marks.length >= BT.words.length ? 'done' : 'ended'); return; }
   battleTick();
   if (BT.running) renderRace(); else renderBattle();
+}
+
+/** 房主开了下一局：清掉上一局留在本地的进度、错词和题目（题目开赛时重新发；已经收到这一局的就留着） */
+function battleNewRound(st) {
+  const round = st.round || 1;
+  if (BT.running) battleRunEnd('closed');
+  Object.assign(BT, { done: false, quit: false, outbox: [], marks: null, wrong: null, added: false, hardAdded: false,
+    open: new Set(), prefetched: false });
+  if (BT.wordsRound !== round) BT.words = null;
+  if (st.state === 'lobby') toast(`开始第 ${round} 局：大家回到大厅了，题目会换个顺序`, 5000);
 }
 
 /** 每 200 毫秒：倒计时、到点起跑、宽限期还剩几秒 */
@@ -211,7 +225,7 @@ function beginBattleRun() {
     results: cards.slice(0, me.idx).map((c, i) => ({ key: c.key, correct: !!me.marks[i]?.ok, grade: me.marks[i]?.ok ? 3 : 1, due: null })),
     skipped: [], mode: 'cloze', drill: 'word', busy: false,
     // 刷新页面接着拼时，标记和按键数从服务器拿回来
-    challenge: { battle: true, code: BT.code, words: BT.words, startedAt: st.startAt, skew: BT.skew, marks: me.marks.slice(),
+    challenge: { battle: true, code: BT.code, round: BT.round, words: BT.words, startedAt: st.startAt, skew: BT.skew, marks: me.marks.slice(),
       keyOk: me.keys?.ok || 0, keyTotal: me.keys?.total || 0 },
   });
   BT.running = true;
@@ -228,7 +242,8 @@ function beginBattleRun() {
 /** room.js 的 challengeRecord() 每拼完一个词调这个：先放进 outbox，连着就马上发 */
 function battleWord(i, mark) {
   const ch = P.challenge;
-  const msg = { t: 'word', i, ok: mark.ok, skipped: mark.skipped, mistakes: mark.mistakes, keys: { ok: ch.keyOk, total: ch.keyTotal } };
+  // 带上局数：断线时没送到、下一局才补发的旧成绩，服务器不会算进新的一局
+  const msg = { t: 'word', i, round: ch.round, ok: mark.ok, skipped: mark.skipped, mistakes: mark.mistakes, keys: { ok: ch.keyOk, total: ch.keyTotal } };
   BT.outbox = BT.outbox.filter((m) => m.i !== i).concat(msg);
   battleSend(msg);
   renderRace();
@@ -278,7 +293,7 @@ function battleMine(st, me) {
   if (!st) {
     if (BT.name) return '<p>正在进房间…</p>';
     const s = BT.info?.state;
-    return s && s !== 'lobby' ? `<p>${s === 'finished' ? '这一局已经结束了' : '对战已经开始了，等下一局吧'}。可以回到川听，自己开一个房间。</p>` : '';
+    return s && s !== 'lobby' ? `<p>${s === 'finished' ? '这一局刚结束。等房主点“再来一局”，再打开这个链接就能进来' : '对战已经开始了，等下一局吧'}。也可以回到川听，自己开一个房间。</p>` : '';
   }
   if (!me) return '<p>你已经不在这个房间里了。</p>';
   if (st.state === 'countdown') return '<div class="bt-big mono" id="bt-big"></div><p class="bt-center muted">准备好，听到读音就开始拼</p>';
@@ -326,7 +341,8 @@ function renderBattle() {
   if (!info || !BT.code || $('#practice-battle').hidden) return;
   const me = st?.me, state = info.state;
   $('#bt-title').textContent = info.title || '听音拼写对战';
-  $('#bt-sub').textContent = `${info.creator} 开的实时对战 · ${info.count} 个词 · ${st ? st.players.length : info.players}/${info.max} 人`;
+  const round = info.round || 1;
+  $('#bt-sub').textContent = `${info.creator} 开的实时对战${round > 1 ? ` · 第 ${round} 局` : ''} · ${info.count} 个词 · ${st ? st.players.length : info.players}/${info.max} 人`;
   $('#bt-net').hidden = !BT.fatal && !BT.notice;
   $('#bt-net-text').textContent = BT.fatal || BT.notice;
   $('#bt-net').classList.toggle('is-bad', !!BT.fatal);
@@ -351,9 +367,20 @@ function renderBattle() {
   }
   const fin = !!me && state === 'finished';
   if (fin && BT.wrong == null && BT.words) BT.wrong = BT.words.filter((w, i) => !me.marks[i]?.ok);
-  $('#bt-after').hidden = !fin || !BT.wrong?.length || BT.added;
+  // 再来一局：房主点；房主不在线时谁都能点（点的人当房主）
+  const hostAway = fin && !st.players.some((p) => p.host && p.online);
+  const canAgain = fin && !BT.fatal && (me.host || hostAway);
+  const addWrong = fin && !!BT.wrong?.length && !BT.added;
+  $('#bt-again').hidden = !canAgain;
+  $('#bt-add-wrong').hidden = !addWrong;
+  $('#bt-add-wrong').className = `btn ${canAgain ? 'btn--secondary' : 'btn--primary'}`;
+  $('#bt-after').hidden = !canAgain && !addWrong;
   $('#bt-add-wrong').textContent = `把没拼出来的 ${BT.wrong?.length || 0} 个加进生词本`;
-  $('#bt-wx').hidden = !WECHAT || $('#bt-after').hidden;
+  $('#bt-wx').hidden = !WECHAT || !addWrong;
+  $('#bt-next').hidden = !fin || !!BT.fatal;
+  $('#bt-next').textContent = !canAgain ? '等房主点“再来一局”，你不用重新进房间。'
+    : me.host ? '点“再来一局”，大家留在房间里，题目换个顺序再比一次；还能叫新朋友进来。'
+      : '房主不在了，你也可以开下一局（你会成为房主）。';
   $('#bt-share').hidden = state !== 'lobby' || !!BT.fatal;
   $('#bt-code').textContent = BT.code;
   $('#bt-sys-share').hidden = !navigator.share;
@@ -406,6 +433,7 @@ if (typeof document !== 'undefined' && $('#practice-battle')) {
     if (await addWordsToBook(hardWords(BT.words, BT.st?.misses))) { BT.hardAdded = true; renderBattle(); }
   });
   for (const type of ['click', 'keydown']) $('#bt-board').addEventListener(type, (e) => toggleRow(e, BT.open, renderBattle, $('#bt-board')));
+  $('#bt-again').addEventListener('click', () => { if (!battleSend({ t: 'again' })) toast('还没连上，稍等一下'); });
   $('#bt-copy').addEventListener('click', () => copyInvite(battleInvite()));
   $('#bt-sys-share').addEventListener('click', () => navigator.share?.({ title: '川听对战', text: battleInvite() }).catch(() => {}));
   $('#bt-leave').addEventListener('click', leaveBattle);

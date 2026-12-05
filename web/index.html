@@ -217,7 +217,11 @@
           <button class="btn btn--primary" id="bt-ready">准备好了</button>
           <p class="muted ch-rules" id="bt-tip"></p>
         </div>
-        <div id="bt-after" class="btn-row" hidden><button class="btn btn--primary" id="bt-add-wrong">把没拼出来的加进生词本</button></div>
+        <div id="bt-after" class="btn-row" hidden>
+          <button class="btn btn--primary" id="bt-again" hidden>再来一局<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></button>
+          <button class="btn btn--primary" id="bt-add-wrong">把没拼出来的加进生词本</button>
+        </div>
+        <p class="muted bt-next" id="bt-next" hidden></p>
         <p class="ch-wx" id="bt-wx" hidden>在微信里也能玩，但这里的生词本和手机浏览器里的不互通。想把词存下来，点右上角“…”→“在浏览器打开”。</p>
       </div>
       <div class="ui-panel ch-hard" id="bt-hard" hidden>

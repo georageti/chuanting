@@ -494,6 +494,7 @@ input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent);
 .bt-big { font: 600 112px/1 var(--font-display); text-align: center; color: var(--accent-text); }
 .bt-center { text-align: center; margin-top: var(--s-3); }
 .bt-row { gap: var(--s-4); }
+.bt-next { margin: var(--s-3) 0 0; font-size: var(--t-small); line-height: 1.7; }
 .bt-row.is-off .ch-row__name { opacity: .5; }
 .bt-row__s { min-width: 4.5em; text-align: right; font-size: var(--t-small); }
 .bt-row__nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; }

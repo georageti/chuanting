@@ -166,7 +166,7 @@ export class RoomDO extends DurableObject {
     server.serializeAttachment({ token });
     B.tick(m, now, this.cfg);
     await this.#commit(m);
-    if (m.state !== 'lobby') this.#send(server, { t: 'words', words: m.words });
+    if (m.state !== 'lobby') this.#send(server, { t: 'words', words: m.words, round: m.round || 1 });
     this.#broadcast(m);
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -187,7 +187,7 @@ export class RoomDO extends DurableObject {
     if (B.tick(m, now, this.cfg)) changed = true;
     if (r.changed || changed) {
       await this.#commit(m);
-      this.#broadcast(m, r.started ? { t: 'words', words: m.words } : null);
+      this.#broadcast(m, r.started ? { t: 'words', words: m.words, round: m.round || 1 } : null);
     } else if (r.ack) {
       this.#send(ws, B.snapshot(m, token, now, this.cfg));
     }

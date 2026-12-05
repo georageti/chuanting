@@ -1,6 +1,8 @@
 // 实时对战（V3）的纯逻辑：房间状态机、计分、排名、定时事件。不碰 Cloudflare 的接口，Node 里可以直接测（room/test/battle.test.mjs）。
 // 规则见方案第二版 5.2、5.3 节：
 // - 状态：lobby（大厅）→ countdown（倒计时 3.5 秒）→ playing（进行中）→ finished（结束）。开始以后不再进新人，最多 8 人；
+// - 再来一局（2026-12-05 优化书第 5 条）：结束后房主点“再来一局”回到大厅（finished → lobby），人都留下，进度和准备清空，
+//   题目换个顺序，局数 round 加一；房主不在线时谁点谁当房主。客户端报成绩带上 round，上一局的旧消息不会算进这一局；
 // - 计时以服务器为准：每拼完一个词，记“收到的时间 − 开赛时间”；按顺序提交，重复提交不会多算；
 // - 全员拼完，或者第一名拼完 60 秒后，统一公布排名；比赛中掉线 60 秒，按当时的进度算完；
 // - 大厅里房主掉线 15 秒，房主交给最早进来、还在线的人；大厅里掉线 30 秒的人让出名额；
@@ -31,14 +33,26 @@ const clampInt = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.floor(Number(v) |
 
 export function newBattle({ code, title, creator, token, words, now, ttl }) {
   // 房主先记成发起人；发起人一直没连上来，15 秒后照常移交
-  return { kind: 'battle', code, title, creator, creatorToken: token, words, createdAt: now, expireAt: now + ttl,
+  return { kind: 'battle', code, title, creator, creatorToken: token, words, createdAt: now, expireAt: now + ttl, ttl, round: 1,
     state: 'lobby', host: token, hostAwayAt: now, startAt: null, graceEndAt: null, endedAt: null, players: {} };
+}
+
+/** 题目换个顺序：洗牌；两个词以上时保证和原来的顺序不一样 */
+export function reshuffle(words, random = Math.random) {
+  const out = words.slice();
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(random() * (i + 1));
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  if (out.length > 1 && out.every((w, i) => w === words[i])) [out[0], out[1]] = [out[1], out[0]];
+  return out;
 }
 
 /** 进房间或重连。新人只能在大厅里进，人满了不能进 */
 export function join(m, { token, name, now }, cfg) {
   let p = m.players[token];
   if (!p) {
+    if (m.state === 'finished') throw new BadRequest('这一局刚结束。等房主点“再来一局”，再打开这个链接就能进来', 409);
     if (m.state !== 'lobby') throw new BadRequest('对战已经开始了，等下一局吧', 409);
     if (list(m).length >= cfg.maxPlayers) throw new BadRequest(`房间满了（最多 ${cfg.maxPlayers} 人）`, 403);
     p = { token, pid: pidOf(), name: uniqueName(name, list(m).map((x) => x.name)), joinedAt: now, ready: false,
@@ -135,6 +149,7 @@ export function handle(m, token, msg, now, cfg) {
       const live = m.state === 'playing' || (m.state === 'countdown' && now >= m.startAt - 1000);
       if (!live) return { error: m.state === 'finished' ? '这一局已经结束了' : '还没开始' };
       if (p.finished) return { ack: true };
+      if (msg.round != null && msg.round !== (m.round || 1)) return { ack: true }; // 上一局没送到的旧成绩
       const i = Math.floor(Number(msg.i));
       if (!(i >= 0)) return { error: '进度不对' };
       if (i < p.idx) return { ack: true }; // 断线重连后重发的，已经算过了
@@ -156,6 +171,20 @@ export function handle(m, token, msg, now, cfg) {
       if (m.state !== 'countdown' && m.state !== 'playing') return {};
       if (!p.finished) { p.finished = true; p.left = true; }
       return { changed: true };
+    case 'again': {
+      if (m.state !== 'finished') return {};
+      if (m.host !== token && m.players[m.host]?.online) return { error: '只有房主能开下一局' };
+      Object.assign(m, { state: 'lobby', round: (m.round || 1) + 1, host: token, hostAwayAt: null,
+        startAt: null, graceEndAt: null, endedAt: null, words: reshuffle(m.words) });
+      // 一直有人在玩的房间不过期（每开一局，过期时间往后推到“现在 + 房间时长”）
+      m.expireAt = Math.max(m.expireAt, now + (m.ttl || BATTLE_TTL));
+      for (const q of list(m)) {
+        Object.assign(q, { ready: false, idx: 0, marks: [], keys: { ok: 0, total: 0 }, lastAt: null, doneAt: null,
+          finished: false, left: false, cut: false });
+        if (!q.online) q.offlineAt = now; // 掉线的人按大厅的规矩：30 秒内回来还在
+      }
+      return { changed: true };
+    }
     case 'leave':
       if (m.state !== 'lobby') return {};
       delete m.players[token];
@@ -198,7 +227,7 @@ export function snapshot(m, token, now, cfg) {
   });
   const p = m.players[token];
   return {
-    t: 'state', kind: 'battle', code: m.code, title: m.title, creator: m.creator, count: m.words.length, max: cfg.maxPlayers,
+    t: 'state', kind: 'battle', code: m.code, title: m.title, creator: m.creator, count: m.words.length, max: cfg.maxPlayers, round: m.round || 1,
     state: m.state, now, startAt: m.startAt, graceEndAt: m.graceEndAt, expireAt: m.expireAt, players, owner,
     misses: fin ? missCounts(m.words.length, list(m).map((p) => ({ wrong: wrongOf(p), reach: p.idx }))) : null,
     me: p ? { id: p.pid, name: p.name, host: p.token === m.host, idx: p.idx, marks: p.marks, keys: p.keys, finished: p.finished,
@@ -208,5 +237,5 @@ export function snapshot(m, token, now, cfg) {
 
 /** 查询接口（GET）里给的概况：还没进房间的人用来决定显示什么 */
 export function summary(m) {
-  return { state: m.state, players: list(m).length, max: DEFAULTS.maxPlayers };
+  return { state: m.state, players: list(m).length, max: DEFAULTS.maxPlayers, round: m.round || 1 };
 }

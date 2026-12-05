@@ -291,7 +291,36 @@ try {
     assert.deepEqual(boss.players.map((p) => [p.name, p.wrong]), [['老张', []], ['小王', [1]], ['小王#2', [0]]]);
     const info = await call('GET', `/api/challenges/${battle}`);
     assert.equal(info.data.state, 'finished');
-    for (const c of [A, B, C2]) c.ws.close();
+  });
+
+  await step('再来一局：不是房主不行；房主点了大家回到大厅（第 2 局），新人能进；题目换顺序；上一局的旧成绩不算', async () => {
+    const { A, B, C2 } = globalThis;
+    const first = A.msgs.find((m) => m.t === 'words').words.map((w) => w.key);
+    A.send({ t: 'again' });
+    await A.until((c) => c.msgs.find((m) => m.t === 'error' && /只有房主能开下一局/.test(m.error)), '不是房主的提示');
+    B.send({ t: 'again' });
+    for (const c of [A, B, C2]) {
+      const st = await c.until((x) => x.state()?.round === 2 && x.state(), `${c.name} 回到大厅`);
+      assert.equal(st.state, 'lobby');
+      assert.ok(st.players.every((p) => p.idx === 0 && !p.ready && !p.finished && p.rank == null), '进度和准备都清空了');
+      assert.equal(st.misses, null);
+    }
+    assert.equal(B.state().me.host, true);
+    const E = connect(battle, tok('e'), '新来的');
+    await E.until((c) => c.state()?.me && c.state().players.length === 4, '新人进了第 2 局');
+    B.send({ t: 'start' });
+    const lastWords = (c) => c.msgs.filter((m) => m.t === 'words').at(-1);
+    const w2 = await A.until((c) => lastWords(c)?.round === 2 && lastWords(c), '第 2 局的题目');
+    assert.notDeepEqual(w2.words.map((w) => w.key), first, '题目换了顺序');
+    assert.deepEqual(w2.words.map((w) => w.key).sort(), [...first].sort());
+    await A.until((c) => c.state()?.state === 'playing', '第 2 局开赛', 5000);
+    const n = A.msgs.length;
+    A.send(W(0, true, { round: 1 }));
+    await A.until((c) => c.msgs.length > n && c.state(), '旧成绩有回应');
+    assert.equal(A.state().me.idx, 0, '上一局的旧成绩不算');
+    A.send(W(0, true, { round: 2 }));
+    await E.until((c) => c.state()?.players.find((p) => p.name === '老张')?.idx === 1, '第 2 局照常计分');
+    for (const c of [A, B, C2, E]) c.ws.close();
   });
 
   await step(`过期：${TTL / 1000} 秒后（测试里改短了，正式是 7 天）查询返回 404，数据被删掉`, async () => {

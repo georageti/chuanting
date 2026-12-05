@@ -144,12 +144,12 @@ test('从链接进对战：填名字进房间、对时、准备；倒计时预�
   assert.match(h.element('#race-list').innerHTML, /我[\s\S]*老张|老张[\s\S]*我/);
 
   h.type('apple');
-  assert.deepEqual(h.ws().of('word').at(-1), { t: 'word', i: 0, ok: true, skipped: false, mistakes: 0, keys: { ok: 5, total: 5 } });
+  assert.deepEqual(h.ws().of('word').at(-1), { t: 'word', i: 0, round: 1, ok: true, skipped: false, mistakes: 0, keys: { ok: 5, total: 5 } }, '带上局数');
   assert.match(h.element('#race-list').innerHTML, /我<\/span>.*width:33\.3/, '自己的进度条不等服务器就往前走');
   await h.flush();
   await h.nextCard();
   h.giveUp();
-  assert.deepEqual(h.ws().of('word').at(-1), { t: 'word', i: 1, ok: false, skipped: true, mistakes: 0, keys: { ok: 5, total: 5 } });
+  assert.deepEqual(h.ws().of('word').at(-1), { t: 'word', i: 1, round: 1, ok: false, skipped: true, mistakes: 0, keys: { ok: 5, total: 5 } });
   h.ws().recv(state('playing', { startAt: serverNow() - 5000, me: mine({ idx: 1, marks: [{ ok: true }] }) })); // 服务器只确认了第 1 个
 
   const first = h.ws();
@@ -358,4 +358,76 @@ test('对战没结束时不显示“最常错的词”', async () => {
   h.ws().recv(state('lobby'));
   assert.equal(h.element('#bt-hard').hidden, true);
   assert.equal(h.element('#bt-hint').hidden, true);
+});
+
+test('再来一局：房主看到按钮，点了发 again；局数变了清掉上一局，第 2 局照常起跑、报成绩带新局数；结束后断线照样重连', async () => {
+  const h = harness({ search: '?room=K7M2QX', info: { state: 'finished', joined: true } });
+  await h.flush();
+  h.ws().open();
+  h.ws().recv({ t: 'words', words: WORDS, round: 1 });
+  const done = (o = {}) => state('finished', { misses: [0, 1, 0], players: [
+    player({ name: '小王', me: true, host: true, rank: 1, idx: 3, done: 2, ms: 9000, finished: true }),
+    player({ name: '老张', rank: 2, idx: 3, done: 1, ms: 9900, finished: true })],
+  me: mine({ host: true, idx: 3, finished: true, rank: 1, marks: [{ ok: true }, { ok: false }, { ok: true }] }), ...o });
+  h.ws().recv(done());
+  assert.equal(h.element('#bt-after').hidden, false);
+  assert.equal(h.element('#bt-again').hidden, false, '房主能再来一局');
+  assert.equal(h.element('#bt-add-wrong').className, 'btn btn--secondary', '再来一局是主按钮');
+  assert.match(h.element('#bt-next').textContent, /题目换个顺序/);
+  assert.equal(h.element('#bt-hard').hidden, false);
+
+  // 结束后断线：照样重连（房主可能马上开下一局）
+  const first = h.ws();
+  first.drop();
+  assert.notEqual(h.ws(), first, '结束后断了也重连');
+  h.ws().open();
+  h.ws().recv(done());
+  h.element('#bt-again').handlers.click();
+  assert.equal(h.ws().of('again').length, 1);
+
+  // 服务器回到大厅（第 2 局）：清掉上一局的错词、题目，提示一下
+  h.ws().recv(state('lobby', { round: 2, players: [player({ name: '小王', me: true, host: true }), player({ name: '老张' })], me: mine({ host: true }) }));
+  assert.equal(h.BT.round, 2);
+  assert.equal(h.BT.words, null, '第 2 局的题目开赛时再发');
+  assert.equal(h.BT.done, false);
+  assert.equal(h.BT.wrong, null);
+  assert.equal(h.element('#bt-hard').hidden, true);
+  assert.equal(h.element('#bt-after').hidden, true);
+  assert.equal(h.element('#bt-lobby').hidden, false, '回到大厅');
+  assert.match(h.element('#toast').textContent, /开始第 2 局/);
+  assert.match(h.element('#bt-sub').textContent, /第 2 局/);
+
+  // 第 2 局开赛：照常起跑，报成绩带 round 2
+  const words2 = [WORDS[2], WORDS[0], WORDS[1]];
+  h.ws().recv({ t: 'words', words: words2, round: 2 });
+  h.ws().recv(state('playing', { round: 2, startAt: Date.now() - 100, players: [player({ name: '小王', me: true, host: true }), player({ name: '老张' })], me: mine({ host: true }) }));
+  assert.equal(h.P.challenge?.battle, true, '第 2 局开始拼');
+  assert.equal(h.P.cards[0].key, 'banana', '用的是第 2 局的顺序');
+  h.type('banana');
+  assert.deepEqual(plain(h.ws().of('word').at(-1)), { t: 'word', i: 0, round: 2, ok: true, skipped: false, mistakes: 0, keys: { ok: 6, total: 6 } });
+});
+
+test('再来一局：不是房主只看到“等房主”；房主掉线了谁都能点；错过了大厅直接在比赛中连回来也不丢题目', async () => {
+  const h = harness({ search: '?room=K7M2QX', info: { state: 'finished', joined: true } });
+  await h.flush();
+  h.ws().open();
+  h.ws().recv({ t: 'words', words: WORDS, round: 1 });
+  const players = (hostOnline) => [player({ name: '老张', host: true, online: hostOnline, rank: 1, idx: 3, done: 3, ms: 8000, finished: true }),
+    player({ name: '小王', me: true, rank: 2, idx: 3, done: 2, ms: 9000, finished: true })];
+  const me = mine({ idx: 3, finished: true, rank: 2, marks: [{ ok: true }, { ok: false }, { ok: true }] });
+  h.ws().recv(state('finished', { players: players(true), me }));
+  assert.equal(h.element('#bt-again').hidden, true);
+  assert.match(h.element('#bt-next').textContent, /等房主点“再来一局”/);
+  assert.equal(h.element('#bt-add-wrong').className, 'btn btn--primary');
+  h.ws().recv(state('finished', { players: players(false), me }));
+  assert.equal(h.element('#bt-again').hidden, false, '房主掉线了，谁都能开下一局');
+  assert.match(h.element('#bt-next').textContent, /你会成为房主/);
+
+  // 断线期间房主开了第 2 局而且已经开赛：连回来先收到第 2 局的题目，再收到状态，题目不能被清掉
+  h.ws().drop();
+  h.ws().open();
+  h.ws().recv({ t: 'words', words: [WORDS[1], WORDS[0], WORDS[2]], round: 2 });
+  h.ws().recv(state('playing', { round: 2, startAt: Date.now() - 100, players: [player({ name: '老张', host: true }), player({ name: '小王', me: true })], me: mine() }));
+  assert.equal(h.P.challenge?.battle, true);
+  assert.equal(h.P.cards[0].key, 'make up for');
 });

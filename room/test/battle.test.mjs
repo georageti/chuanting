@@ -167,6 +167,84 @@ test('结束后：大家拿到每个词几个人没拼出来（没拼到的不�
   assert.ok(other.players.every((p) => p.wrong === undefined), '别人看不到每个人错了哪些词');
 });
 
+/** 开一局并让 a 拼完、b 拼一个、c 掉线，宽限期到了结束 */
+function finishedRoom() {
+  const m = room(0);
+  for (const [c, t] of [['a', 0], ['b', 1], ['c', 2]]) B.join(m, { token: tok(c), name: c, now: t }, cfg);
+  B.handle(m, tok('a'), { t: 'start' }, 10, cfg);
+  B.tick(m, m.startAt, cfg);
+  const t0 = m.startAt;
+  for (const i of [0, 1, 2]) B.handle(m, tok('a'), word(i), t0 + 1000 * (i + 1), cfg);
+  B.handle(m, tok('b'), word(0, false), t0 + 1000, cfg);
+  B.setOffline(m, tok('c'), t0 + 1500);
+  B.tick(m, m.graceEndAt, cfg);
+  assert.equal(m.state, 'finished');
+  return m;
+}
+
+test('再来一局：房主点了回到大厅，人留下、进度和准备清空、题目换顺序、局数加一；没结束、不是房主都不行', () => {
+  const m = finishedRoom();
+  const now = m.endedAt + 5000;
+  const pids = Object.fromEntries(Object.values(m.players).map((p) => [p.name, p.pid]));
+  const before = m.words.map((w) => w.key);
+  assert.equal(B.handle(m, tok('b'), { t: 'again' }, now, cfg).error, '只有房主能开下一局');
+  assert.equal(B.handle(m, tok('a'), { t: 'again' }, now, cfg).changed, true);
+  assert.equal(m.state, 'lobby');
+  assert.equal(m.round, 2);
+  assert.equal(m.host, tok('a'));
+  assert.deepEqual([m.startAt, m.graceEndAt, m.endedAt], [null, null, null]);
+  assert.notDeepEqual(m.words.map((w) => w.key), before, '题目换了顺序');
+  assert.deepEqual(m.words.map((w) => w.key).sort(), [...before].sort(), '还是这几个词');
+  for (const p of Object.values(m.players)) {
+    assert.equal(p.pid, pids[p.name], '还是原来的人');
+    assert.deepEqual([p.ready, p.idx, p.marks, p.finished, p.left, p.cut, p.doneAt], [false, 0, [], false, false, false, null]);
+    assert.deepEqual(p.keys, { ok: 0, total: 0 });
+  }
+  assert.equal(m.players[tok('c')].offlineAt, now, '掉线的人 30 秒内回来还在');
+  B.tick(m, now + cfg.lobbyDrop, cfg);
+  assert.equal(m.players[tok('c')], undefined);
+  assert.deepEqual(B.handle(m, tok('a'), { t: 'again' }, now, cfg), {}, '大厅里不能再来一局');
+  const s = B.snapshot(m, tok('b'), now, cfg);
+  assert.equal(s.round, 2);
+  assert.equal(s.misses, null);
+  assert.equal(B.summary(m).round, 2);
+  // 第二局照常开始、计分
+  B.handle(m, tok('a'), { t: 'start' }, now + 100, cfg);
+  B.tick(m, m.startAt, cfg);
+  assert.equal(B.handle(m, tok('b'), word(0, true, { round: 1 }), m.startAt + 10, cfg).ack, true, '上一局的旧成绩不算');
+  assert.equal(m.players[tok('b')].idx, 0);
+  assert.equal(B.handle(m, tok('b'), word(0, true, { round: 2 }), m.startAt + 20, cfg).changed, true);
+  assert.equal(m.players[tok('b')].idx, 1);
+});
+
+test('再来一局：房主不在线时谁点谁当房主；结束后新人进不来，开了下一局就能进；房间过期时间往后推', () => {
+  const m = finishedRoom();
+  const now = m.endedAt + 1000;
+  assert.throws(() => B.join(m, { token: tok('z'), name: 'z', now }, cfg), /再来一局/);
+  B.setOffline(m, tok('a'), now);
+  assert.equal(B.handle(m, tok('b'), { t: 'again' }, now, cfg).changed, true);
+  assert.equal(m.host, tok('b'));
+  assert.equal(m.hostAwayAt, null);
+  B.join(m, { token: tok('z'), name: 'z', now: now + 1 }, cfg);
+  assert.equal(Object.keys(m.players).length, 4);
+  const late = room(0);
+  late.expireAt = 1000;
+  B.join(late, { token: tok('a'), name: 'a', now: 0 }, cfg);
+  B.handle(late, tok('a'), { t: 'start' }, 0, cfg);
+  B.tick(late, late.startAt, cfg);
+  B.handle(late, tok('a'), { t: 'quit' }, late.startAt, cfg);
+  B.tick(late, late.startAt, cfg);
+  B.handle(late, tok('a'), { t: 'again' }, 900, cfg);
+  assert.equal(late.expireAt, 900 + B.BATTLE_TTL);
+});
+
+test('题目换顺序：洗牌结果和原来一样时交换前两个；一个词时不变', () => {
+  const w = ['a', 'b', 'c'];
+  assert.deepEqual(B.reshuffle(w, () => 0.999), ['b', 'a', 'c'], 'random 接近 1 时洗完不变，交换前两个');
+  assert.deepEqual(B.reshuffle(['x'], Math.random), ['x']);
+  assert.deepEqual(w, ['a', 'b', 'c'], '不改原数组');
+});
+
 test('消息校验：不在房间里、看不懂的消息、结束后再交都给出原因', () => {
   const m = room(0);
   B.join(m, { token: tok('a'), name: 'A', now: 0 }, cfg);
