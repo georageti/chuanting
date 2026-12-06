@@ -19,15 +19,36 @@
 // - 积分条（#race-list）：每人一种颜色，按积分排，名次变了平滑换位；加分时飘出“+12 连对 ×3”。
 // - 结束页：领奖台（前三名）、每人一行（积分、拼对、平均每个词几秒、正确率、最长连对）、称号（最快一击、最稳、连对王）、
 //   再来一局后的房间总分。
+// 第 3 期又加了两种玩法：
+// - timed 限时：房主选 60 / 90 / 120 秒（st.secs），题库全拿来，各拼各的；到服务器的结束时间（st.endAt）这边自己停（“时间到”），
+//   服务器再等 1.5 秒收齐成绩后公布名次。拼的时候顶上显示“第几个 · 还剩 0:42”；
+// - survival 生存：节奏和抢答一样，每人 3 条命（积分条上的小红心），拼错、跳过、超时扣一条；自己没命了，到下一个词开始时
+//   退出拼写、回到房间页看别人比（还剩几个人、第几个词、揭晓的答案和谁拼对了）。只剩一个人时服务器揭晓完就公布名次，
+//   这边看出“分出胜负了”就不进下一个词，等名次。
 'use strict';
 
 const BT = {};
-const BT_MODES = [['race', '竞速'], ['quiz', '抢答']];
+const BT_MODES = [['race', '竞速'], ['quiz', '抢答'], ['timed', '限时'], ['survival', '生存']];
 const BT_MODE_NAME = Object.fromEntries(BT_MODES);
+const BT_SECS = [60, 90, 120];
+const BT_ALL = new Set(['timed', 'survival']); // 题库全拿来的玩法：不选每局几个词
+const btMode = (m) => (BT_MODE_NAME[m] ? m : 'race');
+const btSecs = (n) => (BT_SECS.includes(n) ? n : BT_SECS[0]);
+/** 一个词一个词来的玩法（抢答、生存） */
+const quizLike = (m) => m === 'quiz' || m === 'survival';
 const BT_RULES = {
   race: '竞速：大家拼同一组词，各拼各的。拼对一个 +10，连续拼对第 3 个起每个再加 2、4、6……（最多 +10），拼错、跳过就断。第一个人拼完后，其他人还有 60 秒。积分高的赢，同分比用时。',
   quiz: '抢答：一个词一个词来，大家同时听同一个词，比谁先拼对。第 1 个拼对 +10，第 2 个 +7，第 3 个 +5，其余拼对的 +3；连对另有加成。有人拼对后再等 5 秒（每个词最长 20 秒）揭晓答案，然后进下一个词。',
+  timed: '限时：{secs} 秒内能拼多少拼多少。大家拼同一组词，各拼各的，拼对一个 +10，连对另有加成，拼错、跳过就断。时间到统一结束，积分高的赢，同分比用时。',
+  survival: '生存：一个词一个词来，计分和抢答一样。每人 3 条命，拼错、跳过、超时各扣一条，没命就出局，出局后可以接着看。只剩一个人时结束，活到最后的赢；同一个词出局的比积分。',
 };
+const btRules = (mode, n) => BT_RULES[btMode(mode)].replace('{secs}', btSecs(n));
+/** 玩法的名字：限时带上秒数 */
+const modeLabel = (i) => `${BT_MODE_NAME[btMode(i.mode)]}${btMode(i.mode) === 'timed' ? ` ${btSecs(i.secs)} 秒` : ''}`;
+/** 剩下的时间：1:05 */
+const mmss = (ms) => { const t = Math.max(0, Math.ceil(ms / 1000)); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`; };
+/** 小红心：还剩几条命 */
+const heartsHtml = (n, max = 3) => `<span class="sb__hp" aria-label="还剩 ${n} 条命">${'♥'.repeat(Math.max(0, n))}<s>${'♥'.repeat(Math.max(0, max - n))}</s></span>`;
 // 每人一种颜色（按进房间的先后分），积分条、领奖台、总分榜都用这个颜色
 const BT_COLORS = ['#2f8f5b', '#3a6fd8', '#e07a2e', '#c2448f', '#1a9aa0', '#a07d10', '#7b52c9', '#d1453b'];
 function battleColor(id) {
@@ -273,6 +294,7 @@ function battleState(st) {
   if (BT.round != null && round !== BT.round) battleNewRound(st);
   BT.round = round;
   if (!BT.synced) BT.skew = st.now - Date.now(); // 还没对上时钟时，先用状态里的服务器时间粗估
+  st.mode = btMode(st.mode); // 老版本服务器没有 mode：当竞速
   BT.st = st;
   // 颜色按进房间的先后分（结束后服务器按名次排，那时颜色早就分好了）；积分涨了的人等下飘个“+N”
   const gains = [];
@@ -329,6 +351,15 @@ function battleTick() {
     if (big && st.state === 'countdown') big.textContent = String(Math.max(1, Math.min(3, Math.ceil((st.startAt - now) / 1000)))); // 3.5 秒从 3 数起
   }
   if (P.battle?.quiz) { quizTick(); return; }
+  // 限时：到点自己停，不等服务器（服务器再等 1.5 秒收齐成绩后公布名次）
+  if (P.battle?.endAt) { if (BT.running && now >= P.battle.endAt) battleRunEnd('timeup'); return; }
+  if (st.state === 'playing' && !BT.running) {
+    if (st.mode === 'timed' && st.endAt) {
+      const w = $('#bt-wait');
+      if (w) w.textContent = now < st.endAt ? `等时间到，还剩 ${mmss(st.endAt - now)}` : '马上出名次…';
+    }
+    if (st.mode === 'survival') renderWatch(st);
+  }
   if (st.graceEndAt && st.state !== 'finished') {
     const s = Math.max(0, Math.ceil((st.graceEndAt - now) / 1000));
     if (BT.running && !BT.notice) $('#race-note').textContent = `有人拼完了，还剩 ${s} 秒`;
@@ -341,10 +372,12 @@ function battleTick() {
 function beginBattleRun() {
   const st = BT.st, me = st?.me;
   if (!me || !BT.words || BT.running) return;
-  if (me.finished || me.idx >= BT.words.length) { BT.done = true; renderBattle(); return; }
+  const mode = btMode(st.mode), timed = mode === 'timed';
+  // 限时：刷新页面回来已经到点了，就不进拼写了，等名次
+  if (me.finished || me.idx >= BT.words.length || (timed && st.endAt && serverNow() >= st.endAt)) { BT.done = true; renderBattle(); return; }
   const cards = wordCards(BT.words);
-  // 竞速从自己拼到的地方接着拼；抢答拼大家正在拼的那个词
-  const quiz = st.mode === 'quiz', cur = quiz ? quizNow(st) : { i: me.idx, at: null };
+  // 竞速、限时从自己拼到的地方接着拼；抢答、生存拼大家正在拼的那个词
+  const quiz = quizLike(mode), cur = quiz ? quizNow(st) : { i: me.idx, at: null };
   P.token++;
   Object.assign(P, {
     cards, i: cur.i, cur: null, keys: cards.map((c) => c.key), offset: cards.length, total: cards.length,
@@ -352,7 +385,8 @@ function beginBattleRun() {
     skipped: [], mode: 'cloze', drill: 'word', busy: false,
     // 刷新页面接着拼时，标记和按键数从服务器拿回来
     battle: { code: BT.code, round: BT.round, words: BT.words, startedAt: st.startAt, skew: BT.skew, marks: me.marks.slice(),
-      keyOk: me.keys?.ok || 0, keyTotal: me.keys?.total || 0, quiz, wordAt: cur.at },
+      keyOk: me.keys?.ok || 0, keyTotal: me.keys?.total || 0, quiz, wordAt: cur.at,
+      endAt: timed ? st.endAt : null, survival: mode === 'survival' },
   });
   BT.running = true;
   const late = Math.round(serverNow() - st.startAt);
@@ -372,6 +406,7 @@ function beginBattleRun() {
 /** 进度和计时（按服务器的开赛时间算，刷新页面接着拼时也接着计）。抢答显示这个词还剩几秒 */
 function battleCount() {
   const b = P.battle;
+  if (b.endAt) return `第 ${P.i + 1} 个 · 还剩 ${mmss(b.endAt - serverNow())}`;
   if (b.quiz) {
     const left = quizLeft();
     return `${Math.min(P.i + 1, P.total)} / ${P.total}${left == null ? '' : ` · 还剩 ${left} 秒`}`;
@@ -429,8 +464,23 @@ function flushTyping(force) {
 function quizNow(st) {
   const q = st.q;
   if (!q) return { i: 0, at: st.startAt };
-  if (q.end != null && q.next != null && serverNow() >= q.next && q.i + 1 < st.count) return { i: q.i + 1, at: q.next };
+  if (q.end != null && q.next != null && serverNow() >= q.next && q.i + 1 < st.count && !survivalOver(st)) return { i: q.i + 1, at: q.next };
   return { i: q.i, at: q.at };
+}
+
+/** 生存：分出胜负了吗（两个人以上开局的只剩一个人活着，或者没人活着）。分出了就不进下一个词，等服务器公布名次 */
+function survivalOver(st) {
+  if (st.mode !== 'survival') return false;
+  const alive = st.players.filter((p) => !p.finished).length; // 开始后不进新人，players 就是开局的人
+  return alive === 0 || (st.players.length >= 2 && alive <= 1);
+}
+
+/** 生存：这个词没拼对，扣了命以后还剩几条（这个词已经揭晓的话服务器已经扣过了） */
+function lifeLeftText() {
+  const st = BT.st, row = st?.players.find((p) => p.me);
+  if (!row) return '扣 1 条命';
+  const after = st.q?.i === P.i && st.q.end != null ? row.lives : row.lives - 1;
+  return after > 0 ? `扣 1 条命，还剩 ${after} 条` : '没命了，出局';
 }
 
 /** 这个词还剩几秒（服务器说的最晚结束时间）；已经结束了、还没收到这个词的状态时不显示 */
@@ -447,6 +497,7 @@ function quizTick() {
   const cur = quizNow(st);
   if (cur.i > P.i) {
     if (P.cur && !P.cur.done) quizTimeout();
+    if (P.battle.survival && st.me?.finished) { battleRunEnd('out'); return; } // 出局了：不进下一个词，回去看别人比
     P.i = cur.i;
     P.battle.wordAt = cur.at;
     showCard();
@@ -483,14 +534,7 @@ function quizNote() {
   if (!st || !P.battle?.quiz) return;
   const q = st.q, showing = q && q.i === P.i && q.end != null && q.res;
   res.hidden = !showing;
-  if (showing) {
-    const fast = q.res.find((r) => r.ok);
-    const last = q.i + 1 >= st.count;
-    res.innerHTML = `<div class="quiz-res__top"><span>${fast ? `最快：<b style="--pc:${battleColor(fast.id)}">${esc(nameOf(fast))}</b> <span class="mono">${secs(fast.ms)}</span>` : '这个词没人拼对'}</span>`
-      + `<span class="muted">${last ? '最后一个词，马上出名次' : '下一个词马上开始'}</span></div>`
-      + `<div class="quiz-res__list">${q.res.map((r) => `<span class="${r.ok ? '' : 'is-bad'}" style="--pc:${battleColor(r.id)}"><i></i>${esc(nameOf(r))} `
-        + `${r.ok ? `+${r.pts}${r.bonus ? `<small>（连对 +${r.bonus}）</small>` : ''}` : r.timeout ? '超时' : r.skipped ? '跳过' : '没拼对'}</span>`).join('')}</div>`;
-  }
+  if (showing) res.innerHTML = quizResHtml(st, q);
   if (BT.notice) return;
   const left = quizLeft();
   note.hidden = left == null;
@@ -498,6 +542,30 @@ function quizNote() {
     const okNames = st.players.filter((p) => p.qa === 'ok').map(nameOf);
     note.textContent = okNames.length ? `${okNames.slice(0, 3).join('、')}${okNames.length > 3 ? ` 等 ${okNames.length} 人` : ''}拼对了，还剩 ${left} 秒` : `还剩 ${left} 秒`;
   }
+}
+
+/** 揭晓这个词：谁最快、各拿了几分（生存还有谁扣了命、谁出局了），下一步是什么 */
+function quizResHtml(st, q) {
+  const fast = q.res.find((r) => r.ok), me = st.players.find((p) => p.me);
+  const next = q.i + 1 >= st.count || survivalOver(st) ? (st.mode === 'survival' && q.i + 1 < st.count ? '分出胜负了，马上出名次' : '最后一个词，马上出名次')
+    : st.mode === 'survival' && me?.out && me.outAt === q.i ? '你出局了，接下来看别人比' : '下一个词马上开始';
+  return `<div class="quiz-res__top"><span>${fast ? `最快：<b style="--pc:${battleColor(fast.id)}">${esc(nameOf(fast))}</b> <span class="mono">${secs(fast.ms)}</span>` : '这个词没人拼对'}</span>`
+    + `<span class="muted">${next}</span></div>`
+    + `<div class="quiz-res__list">${q.res.map((r) => `<span class="${r.ok ? '' : 'is-bad'}" style="--pc:${battleColor(r.id)}"><i></i>${esc(nameOf(r))} `
+      + `${r.ok ? `+${r.pts}${r.bonus ? `<small>（连对 +${r.bonus}）</small>` : ''}` : r.timeout ? '超时' : r.skipped ? '跳过' : '没拼对'}`
+      + `${r.out ? ' <b class="bad">出局</b>' : r.lost ? ' <small class="bad">−1♥</small>' : ''}</span>`).join('')}</div>`;
+}
+
+/** 生存出局（或者退出）以后看别人比：还剩几个人、第几个词、还剩几秒；揭晓时显示这个词和谁拼对了 */
+function renderWatch(st) {
+  const box = $('#bt-watch'), q = st.q;
+  if (!box || !q) return;
+  const w = BT.words?.[q.i], alive = st.players.filter((p) => !p.finished).length;
+  const left = q.end == null && q.deadline != null ? Math.max(0, Math.ceil((q.deadline - serverNow()) / 1000)) : null;
+  const html = `<p class="muted">还剩 <b>${alive}</b> 人 · 第 ${q.i + 1} 个词${left != null ? ` · 还剩 ${left} 秒` : ''}</p>`
+    + (q.end != null && q.res ? (w ? `<p class="bt-watch__w"><b class="mono">${esc(w.key)}</b>${w.phonetic ? ` <span class="muted mono">${esc(w.phonetic)}</span>` : ''}`
+      + `${w.meaning ? ` <span class="muted">${esc(w.meaning)}</span>` : ''}</p>` : '') + `<div class="quiz-res">${quizResHtml(st, q)}</div>` : '');
+  if (box.dataset.html !== html) { box.dataset.html = html; box.innerHTML = html; } // 200 毫秒一次，没变不重画
 }
 
 /** 名字：自己显示“我” */
@@ -526,6 +594,8 @@ function battleRunEnd(reason) {
   P.battle = null;
   P.cur = null;
   if (reason === 'ended') toast('时间到，按拼到的进度算', 4000);
+  else if (reason === 'timeup') toast('时间到', 3000);
+  else if (reason === 'out') toast('你出局了，可以接着看别人比', 4000);
   showBattleView();
   renderBattle();
 }
@@ -539,20 +609,24 @@ function renderRace() {
   const box = $('#race-list');
   const before = flipFirst(box);
   const reach = (p) => (p.me ? Math.max(p.idx, P.battle?.marks.length || 0) : p.idx); // 自己的进度用本地的，不等服务器
-  const rows = st.players.map((p, k) => ({ p, k })).sort((a, b) => (b.p.score || 0) - (a.p.score || 0) || reach(b.p) - reach(a.p) || a.k - b.k);
+  const surv = st.mode === 'survival', quiz = quizLike(st.mode);
+  // 生存：活着的在前（出局晚的在前），再比命，再比积分
+  const life = (p) => (p.out || p.left ? p.outAt ?? -1 : Infinity);
+  const alive = (a, b) => (surv ? (life(a) === life(b) ? 0 : life(b) > life(a) ? 1 : -1) || (b.lives ?? 0) - (a.lives ?? 0) : 0);
+  const rows = st.players.map((p, k) => ({ p, k })).sort((a, b) => alive(a.p, b.p) || (b.p.score || 0) - (a.p.score || 0) || reach(b.p) - reach(a.p) || a.k - b.k);
   box.innerHTML = rows.map(({ p }) => {
     const idx = reach(p);
-    const cls = `${p.me ? ' is-me' : ''}${p.finished ? ' is-done' : ''}${p.online ? '' : ' is-off'}`;
-    const bar = st.mode === 'quiz' ? '' : `<span class="sb__bar" aria-hidden="true"><i style="width:${Math.min(100, (idx / st.count) * 100)}%"></i></span>`;
-    return `<div class="sb__p${cls}" data-id="${esc(p.id)}" style="--pc:${battleColor(p.id)}" aria-label="${esc(nameOf(p))} ${p.score || 0} 分">`
+    const cls = `${p.me ? ' is-me' : ''}${p.finished ? ' is-done' : ''}${p.online ? '' : ' is-off'}${p.out ? ' is-out' : ''}`;
+    const bar = st.mode !== 'race' ? '' : `<span class="sb__bar" aria-hidden="true"><i style="width:${Math.min(100, (idx / st.count) * 100)}%"></i></span>`;
+    return `<div class="sb__p${cls}" data-id="${esc(p.id)}" style="--pc:${battleColor(p.id)}" aria-label="${esc(nameOf(p))} ${p.score || 0} 分${surv ? `，还剩 ${p.lives ?? 0} 条命` : ''}">`
       + `<span class="sb__dot" aria-hidden="true"></span><span class="sb__n">${esc(nameOf(p))}</span>${cellsHtml(p, st)}`
-      + `<b class="sb__s mono">${p.score || 0}</b>${bar}</div>`;
+      + `${surv ? heartsHtml(p.lives ?? 0, st.lives || 3) : ''}<b class="sb__s mono">${p.score || 0}</b>${bar}</div>`;
   }).join('');
   flipPlay(box, before);
   if (BT.notice) { $('#race-note').hidden = false; $('#race-note').textContent = `${BT.notice}拼的进度不会丢`; }
-  else if (st.mode === 'quiz') $('#race-note').hidden = true;
+  else if (quiz || st.mode === 'timed') $('#race-note').hidden = true;
   else $('#race-note').hidden = !st.graceEndAt;
-  if (st.mode === 'quiz') quizNote(); else { $('#quiz-res').hidden = true; if (!BT.notice) battleTick(); }
+  if (quiz) quizNote(); else { $('#quiz-res').hidden = true; if (!BT.notice) battleTick(); }
 }
 
 const LEN = new Map();
@@ -568,8 +642,9 @@ function lettersOf(w) {
  * 抢答答完了：拼对全绿，没拼对全灰。退出的、拼完的显示字。超过 16 个字母的词画成一条进度条
  */
 function cellsHtml(p, st) {
-  const quiz = st.mode === 'quiz';
+  const quiz = quizLike(st.mode);
   if (p.left) return '<span class="sb__cells is-text">退出</span>';
+  if (p.out) return '<span class="sb__cells is-text">出局</span>';
   if (!quiz && p.finished) return '<span class="sb__cells is-text">拼完了</span>';
   const i = quiz ? P.i : p.me ? P.i : p.idx;
   let n = 0, len = lettersOf(BT.words?.[i]), bad = false, state = '';
@@ -652,18 +727,26 @@ function battleMine(st, me) {
   if (st.state === 'countdown') return '<div class="bt-big mono" id="bt-big"></div><p class="bt-center muted">准备好，听到读音就开始拼</p>';
   if (st.state === 'playing') {
     if (!BT.done && !me.finished) return '<p>正在进入比赛…</p>';
-    const row = st.players.find((p) => p.me);
+    const row = st.players.find((p) => p.me), mode = btMode(st.mode);
     const marks = (BT.marks?.length || 0) > me.marks.length ? BT.marks : me.marks;
     const done = marks.filter((x) => x?.ok).length;
-    const head = BT.quit || row?.left ? '你中途退出了，按退出时的进度算' : `你拼完了，拼出 <b>${done}</b>/${st.count} 个${row?.finished && row.ms != null ? `，用时 <b class="mono">${clock(row.ms)}</b>` : ''}`
-      + (row ? `，<b class="mono">${row.score || 0}</b> 分` : '');
-    return `<p>${head}。</p><p class="muted" id="bt-wait">${st.graceEndAt ? '' : '等其他人拼完…'}</p>`;
+    let head;
+    if (BT.quit || row?.left) head = '你中途退出了，按退出时的进度算';
+    else if (mode === 'survival') head = `你在第 <b>${(row?.outAt ?? 0) + 1}</b> 个词出局了，拼对 <b>${done}</b> 个`;
+    else if (mode === 'timed') head = `${st.endAt && serverNow() >= st.endAt ? '时间到' : '题目都拼完了'}，你拼对了 <b>${done}</b> 个`;
+    else head = `你拼完了，拼出 <b>${done}</b>/${st.count} 个${row?.finished && row.ms != null ? `，用时 <b class="mono">${clock(row.ms)}</b>` : ''}`;
+    if (row) head += `，<b class="mono">${row.score || 0}</b> 分`;
+    // 生存：看别人比（battleTick 每 200 毫秒更新）；限时：等到点；竞速、抢答：等其他人拼完
+    const tail = mode === 'survival' ? '<div class="bt-watch" id="bt-watch"></div>'
+      : `<p class="muted" id="bt-wait">${mode === 'timed' || st.graceEndAt ? '' : '等其他人拼完…'}</p>`;
+    return `<p>${head}。</p>${tail}`;
   }
   if (st.state === 'finished') {
-    const row = st.players.find((p) => p.me);
+    const row = st.players.find((p) => p.me), mode = btMode(st.mode);
+    const fate = mode !== 'survival' || row.left ? '' : row.out ? `，在第 ${row.outAt + 1} 个词出局` : '，活到了最后';
     return podiumHtml(st.players)
-      + `<p class="bt-me">你是第 <b>${me.rank}</b> 名（共 ${st.players.length} 人）</p>`
-      + `<div class="ch-mine__stats"><span><b class="mono">${row.score || 0}</b> 分</span><span>拼对 <b>${row.done}</b>/${st.count}</span>`
+      + `<p class="bt-me">你是第 <b>${me.rank}</b> 名（共 ${st.players.length} 人）${fate}</p>`
+      + `<div class="ch-mine__stats"><span><b class="mono">${row.score || 0}</b> 分</span><span>拼对 <b>${row.done}</b>${BT_ALL.has(mode) ? ' 个' : `/${st.count}`}</span>`
       + `<span>平均每个 <b class="mono">${secs(row.avg)}</b></span><span>正确率 <b>${pct(row.acc)}</b></span><span>最长连对 <b>${row.best || 0}</b></span></div>`
       + titlesHtml(st.players)
       + (row.left ? '<p class="muted">中途退出，按退出时的进度算。</p>' : row.cut ? '<p class="muted">时间到的时候还没拼完，按拼到的进度算。</p>' : '');
@@ -707,21 +790,32 @@ function battleRow(p, st) {
   const chips = `${p.host && st.state !== 'finished' ? '<span class="chip chip--plain">房主</span>' : ''}${p.me ? '<span class="chip chip--accent">我</span>' : ''}`;
   const name = `<span class="ch-row__name"><span class="bt-row__dot" style="--pc:${battleColor(p.id)}" aria-hidden="true"></span><span class="bt-row__nm">${esc(p.name)}</span>${chips}</span>`;
   const cls = `row ch-row bt-row${p.me ? ' is-me' : ''}${p.online || st.state === 'finished' ? '' : ' is-off'}`;
+  const surv = st.mode === 'survival';
   if (st.state === 'finished') {
     const flag = p.left ? '退出' : p.cut ? '没拼完' : '';
     const t = tapAttrs(p.wrong && p.id, BT.open); // 只有发起人拿得到 wrong，能点开看
-    return `<div class="${cls}${p.rank <= 3 ? ' is-top' : ''}${t.cls}"${t.attrs}><span class="ch-row__rank">${p.rank}</span>${name}`
-      + `<b class="bt-row__score mono">${p.score || 0}</b><span class="ch-row__done">${p.done}/${st.count}</span>`
+    // 生存：在第几个词出局 / 活到最后（还剩几条命）。手机上地方小，写成“第 12 词出局”和只有小红心
+    const fate = !surv || p.left ? '' : p.out ? `<span class="chip chip--plain bt-fate">第 ${p.outAt + 1} <span class="bt-long">个</span>词出局</span>`
+      : `<span class="chip chip--plain bt-fate"><span class="bt-long">活到最后 </span>${heartsHtml(p.lives ?? 0, st.lives || 3)}</span>`;
+    const nameF = fate ? name.replace(/<\/span>$/, `${fate}</span>`) : name;
+    return `<div class="${cls}${p.rank <= 3 ? ' is-top' : ''}${t.cls}"${t.attrs}><span class="ch-row__rank">${p.rank}</span>${nameF}`
+      + `<b class="bt-row__score mono">${p.score || 0}</b><span class="ch-row__done">${BT_ALL.has(st.mode) ? p.done : `${p.done}/${st.count}`}</span>`
       + `<span class="bt-row__avg mono">${p.avg == null ? '—' : `${(p.avg / 1000).toFixed(1)}s`}</span>`
       + `<span class="ch-row__acc muted">${flag || pct(p.acc)}</span><span class="bt-row__best muted">${p.best ? `×${p.best}` : '—'}</span>${t.more}</div>`
-      + (t.open ? wrongLine(BT.words, p.wrong, st.count - p.idx) : '');
+      + (t.open ? wrongLine(BT.words, p.wrong, BT_ALL.has(st.mode) ? 0 : st.count - p.idx) : ''); // 限时、生存本来就拼不到全部
   }
   if (st.state === 'lobby') {
     const s = !p.online ? '<span class="muted">掉线了</span>' : p.host ? '' : p.ready ? '<span class="ok">准备好了</span>' : '<span class="muted">还没准备</span>';
     return `<div class="${cls}">${name}<span class="bt-row__s">${s}</span></div>`;
   }
-  const s = p.left ? '退出了' : p.finished ? '拼完了' : !p.online ? '掉线了' : `${p.idx}/${st.count}`;
-  return `<div class="${cls} bt-row--race">${name}<span class="race__bar bt-row__bar" aria-hidden="true"><i style="width:${Math.min(100, (p.idx / st.count) * 100)}%"></i></span>`
+  // 比赛中（自己拼完、出局、退出以后看的）：竞速是进度条和拼到第几个；限时是拼对几个；抢答、生存是这个词答了没有（生存还有小红心）
+  const quiz = quizLike(st.mode);
+  const s = p.left ? '退出了' : p.out ? '出局' : !quiz && p.finished ? '拼完了' : !p.online ? '掉线了'
+    : quiz ? (p.qa === 'ok' ? '拼对了' : p.qa === 'bad' ? '没拼对' : '在拼') : st.mode === 'timed' ? `对 ${p.done} 个` : `${p.idx}/${st.count}`;
+  const mid = surv ? `<span class="bt-row__bar">${heartsHtml(p.lives ?? 0, st.lives || 3)}</span>`
+    : st.mode !== 'race' ? '<span class="bt-row__bar"></span>'
+      : `<span class="race__bar bt-row__bar" aria-hidden="true"><i style="width:${Math.min(100, (p.idx / st.count) * 100)}%"></i></span>`;
+  return `<div class="${cls} bt-row--race">${name}${mid}`
     + `<b class="bt-row__score mono">${p.score || 0}</b><span class="bt-row__s mono">${s}</span></div>`;
 }
 
@@ -743,9 +837,9 @@ function renderBattle() {
   const me = st?.me, state = info.state;
   $('#bt-title').textContent = info.title || '听音拼写对战';
   const round = info.round || 1;
-  const mode = info.mode === 'quiz' ? 'quiz' : 'race';
-  $('#bt-sub').textContent = `${info.creator} 开的实时对战 · ${BT_MODE_NAME[mode]}${round > 1 ? ` · 第 ${round} 局` : ''} · ${wordsText(info)} · ${st ? st.players.length : info.players}/${info.max} 人`;
-  $('#bt-join-rules').textContent = `实时对战要大家同时在线：房主点开始后倒计时 3.5 秒。${BT_RULES[mode]}不能偷看，不会的可以跳过（算没拼出来）。`;
+  const mode = btMode(info.mode), nSecs = btSecs(info.secs), rules = btRules(mode, nSecs);
+  $('#bt-sub').textContent = `${info.creator} 开的实时对战 · ${modeLabel(info)}${round > 1 ? ` · 第 ${round} 局` : ''} · ${wordsText(info)} · ${st ? st.players.length : info.players}/${info.max} 人`;
+  $('#bt-join-rules').textContent = `实时对战要大家同时在线：房主点开始后倒计时 3.5 秒。${rules}不能偷看，不会的可以跳过（算没拼出来）。`;
   $('#bt-net').hidden = !BT.fatal && !BT.notice;
   $('#bt-net-text').textContent = BT.fatal || BT.notice;
   $('#bt-net').classList.toggle('is-bad', !!BT.fatal);
@@ -755,16 +849,18 @@ function renderBattle() {
   if (!$('#bt-join').hidden && !$('#bt-name').value) $('#bt-name').value = lsGet('chuanting.nick', '');
   const lobby = !!me && state === 'lobby' && !BT.fatal;
   $('#bt-lobby').hidden = !lobby;
-  // 玩法、每局几个词、换词库：只有房主能改。生词本出题且题库不超过 5 个词时只有“全部”，不用选
+  // 玩法、限时几秒、每局几个词、换词库：只有房主能改。生词本出题且题库不超过 5 个词时只有“全部”，不用选；限时、生存题库全拿来，也不用选
   const list = st?.src?.type === 'list';
   const pool = st?.pool || st?.count || 0, choices = list ? listChoices(st.count) : perChoices(pool);
   $('#bt-per').hidden = !lobby || !me.host;
-  $('#bt-per-n').hidden = choices.length < 2;
+  $('#bt-per-n').hidden = choices.length < 2 || BT_ALL.has(mode);
+  $('#bt-secs-n').hidden = mode !== 'timed';
   if (!$('#bt-per').hidden) {
     $('#bt-mode-seg').innerHTML = BT_MODES.map(([k, label]) => `<button data-mode="${k}" class="${k === mode ? 'on' : ''}" aria-pressed="${k === mode}">${label}</button>`).join('');
+    $('#bt-secs-seg').innerHTML = BT_SECS.map((n) => `<button data-secs="${n}" class="${n === nSecs ? 'on' : ''}" aria-pressed="${n === nSecs}">${n} 秒</button>`).join('');
   }
   $('#bt-rules').hidden = !lobby;
-  $('#bt-rules').textContent = BT_RULES[mode];
+  $('#bt-rules').textContent = rules;
   $('#bt-list-box').hidden = $('#bt-per').hidden || !list || !WL.index;
   if (!$('#bt-per').hidden) {
     $('#bt-per-seg').innerHTML = choices.map((n) => `<button data-per="${n}" class="${n === st.count ? 'on' : ''}" aria-pressed="${n === st.count}">`
@@ -788,10 +884,12 @@ function renderBattle() {
     $('#bt-tip').textContent = me.host
       ? (!others.length ? '把邀请发给朋友，等他们进来。也可以自己先开始试试。'
         : waiting ? `还有 ${waiting} 人没点“准备好了”。人齐了就开始，没准备的人也会一起开始。` : '大家都准备好了，可以开始。')
-      : `等房主开始。先点“准备好了”，顺便打开手机的声音。开始后倒计时 3.5 秒，${mode === 'quiz' ? '大家同时听同一个词，一个一个来' : '大家同时听同一组词'}。`;
+      : `等房主开始。先点“准备好了”，顺便打开手机的声音。开始后倒计时 3.5 秒，${quizLike(mode) ? '大家同时听同一个词，一个一个来' : '大家同时听同一组词'}`
+        + `${mode === 'timed' ? `，限时 ${nSecs} 秒` : mode === 'survival' ? '，每人 3 条命' : ''}。`;
   }
   const fin = !!me && state === 'finished';
-  if (fin && BT.wrong == null && BT.words) BT.wrong = BT.words.filter((w, i) => !me.marks[i]?.ok);
+  // 没拼出来的词：限时、生存只算拼到了的（题库全拿来，后面的本来就拼不到）
+  if (fin && BT.wrong == null && BT.words) BT.wrong = BT.words.filter((w, i) => !me.marks[i]?.ok && (!BT_ALL.has(st.mode) || i < me.idx));
   // 再来一局：房主点；房主不在线时谁都能点（点的人当房主）
   const hostAway = fin && !st.players.some((p) => p.host && p.online);
   const canAgain = fin && !BT.fatal && (me.host || hostAway);
@@ -813,7 +911,9 @@ function renderBattle() {
   $('#bt-board-k').textContent = state === 'finished' ? '名次' : '选手';
   const players = st?.players || [];
   $('#bt-count').textContent = !st ? '' : state === 'lobby' ? `${players.length}/${st.max} 人`
-    : state === 'finished' ? `${players.length} 人` : `${players.filter((p) => p.finished).length}/${players.length} 人拼完`;
+    : state === 'finished' || st.mode === 'timed' ? `${players.length} 人`
+      : st.mode === 'survival' ? `还剩 ${players.filter((p) => !p.finished).length}/${players.length} 人`
+        : `${players.filter((p) => p.finished).length}/${players.length} 人拼完`;
   $('#bt-board').innerHTML = st ? (state === 'finished' ? BT_HEAD : '') + players.map((p) => battleRow(p, st)).join('') : '';
   renderTotals(st, !BT.fatal && (state === 'finished' || state === 'lobby') && (st?.round || 1) > 1);
   renderHard('bt', BT.words, fin ? st.misses : null, players.length, BT.hardAdded);
@@ -871,7 +971,7 @@ function wordsText(i) {
 
 function battleInvite() {
   const i = BT.st || BT.info;
-  return `我在川听开了一个听音拼写对战房间${i.title ? `「${i.title}」` : ''}（${BT_MODE_NAME[i.mode] || '竞速'}），${wordsText(i)}，现在进来一起拼！\n`
+  return `我在川听开了一个听音拼写对战房间${i.title ? `「${i.title}」` : ''}（${modeLabel(i)}），${wordsText(i)}，现在进来一起拼！\n`
     + `用手机浏览器打开：${SITE_BASE}/?room=${BT.code}\n（在微信里的话，点右上角“…”选“在浏览器打开”）\n`
     + `房间码：${BT.code}\n要同时在线，房主点开始以后就进不来了。`;
 }
@@ -908,9 +1008,19 @@ if (typeof document !== 'undefined' && $('#practice-battle')) {
   });
   $('#bt-list').addEventListener('change', (e) => { if (e.target.value !== BT.st?.src?.id) battleRepool({ id: e.target.value }); });
   $('#bt-mode-seg').addEventListener('click', (e) => {
-    const b = e.target.closest?.('[data-mode]');
-    if (!b || b.dataset.mode === BT.st?.mode) return;
-    if (!battleSend({ t: 'mode', mode: b.dataset.mode })) toast('还没连上，稍等一下');
+    const b = e.target.closest?.('[data-mode]'), st = BT.st;
+    if (!b || !st || b.dataset.mode === st.mode) return;
+    const mode = b.dataset.mode;
+    if (!battleSend({ t: 'mode', mode })) { toast('还没连上，稍等一下'); return; }
+    // 词库对战：换成限时、生存时题库补到 100 个（拼得完、活得久就一直有词）；换回来时按开房时选的每局词数重新抽
+    if (st.src?.type !== 'list') return;
+    if (BT_ALL.has(mode) && st.count < ROOM_MAX_WORDS) battleRepool({ n: ROOM_MAX_WORDS });
+    else if (!BT_ALL.has(mode) && BT_ALL.has(st.mode)) battleRepool({ n: Math.max(1, Math.min(ROOM_MAX_WORDS, Number(lsGet('chuanting.battleN', '20')) || 20)) });
+  });
+  $('#bt-secs-seg').addEventListener('click', (e) => {
+    const b = e.target.closest?.('[data-secs]');
+    if (!b || Number(b.dataset.secs) === BT.st?.secs) return;
+    if (!battleSend({ t: 'secs', n: Number(b.dataset.secs) })) toast('还没连上，稍等一下');
   });
   $('#bt-retry').addEventListener('click', () => { BT.tries = 0; BT.opened = false; battleConnect(); renderBattle(); });
   $('#bt-add-wrong').addEventListener('click', async () => {

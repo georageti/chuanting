@@ -155,11 +155,15 @@ async function listQuestion(id, n, same = null) {
 
 // ---------- 开房面板 ----------
 // 题目：〔词库〕选一个；〔我的生词本〕从某一组、多选的词或者整个生词本里出（最多 100 个，每局从里面抽）。
-// 每局几个词：10 / 20 / 30 / 50 / 100，或者自己填 1–100。玩法：竞速或抢答（开房后房主在大厅里还能换）。
-const SU = { src: 'list', listId: null, n: 20, custom: false, pre: null, book: null, pick: 'all', onDone: null, mode: 'race' };
+// 每局几个词：10 / 20 / 30 / 50 / 100，或者自己填 1–100。玩法：竞速、抢答、限时（60 / 90 / 120 秒）、生存（开房后房主在大厅里还能换）。
+// 限时和生存不选每局几个词：词库对战抽 100 个，生词本出题整个题库都拿来。
+const SU = { src: 'list', listId: null, n: 20, custom: false, pre: null, book: null, pick: 'all', onDone: null, mode: 'race', secs: 60 };
+const SU_MODES = ['race', 'quiz', 'timed', 'survival'], SU_ALL = new Set(['timed', 'survival']), SU_SECS = [60, 90, 120];
 const SU_MODE_TIP = {
   race: '大家拼同一组词，各拼各的，看得到彼此打到哪了。拼对一个 +10，连对有加成；第一个人拼完后其他人还有 60 秒。',
   quiz: '一个词一个词来，大家同时听同一个词，越早拼对分越高（10、7、5、3 分）。有人拼对后 5 秒、最长 20 秒揭晓答案。',
+  timed: '限定时间内能拼多少拼多少，各拼各的，拼对一个 +10，连对有加成。时间到统一结束，积分高的赢。',
+  survival: '一个词一个词来（和抢答一样计分），每人 3 条命，拼错、跳过、超时各扣一条，没命就出局。活到最后的赢。',
 };
 const SU_CHOICES = [10, 20, 30, 50, 100];
 
@@ -170,7 +174,9 @@ function openSetup({ book = null, onDone = null } = {}) {
   SU.n = Math.max(1, Math.min(ROOM_MAX_WORDS, Number(lsGet('chuanting.battleN', '20')) || 20));
   SU.custom = !SU_CHOICES.includes(SU.n);
   SU.listId = SU.listId || lsGet('chuanting.battleList', '') || null;
-  SU.mode = lsGet('chuanting.battleMode', 'race') === 'quiz' ? 'quiz' : 'race';
+  const mode = lsGet('chuanting.battleMode', 'race'), secs = Number(lsGet('chuanting.battleSecs', '60'));
+  SU.mode = SU_MODES.includes(mode) ? mode : 'race';
+  SU.secs = SU_SECS.includes(secs) ? secs : 60;
   showTab('practice');
   for (const id of ['practice-home', 'practice-run', 'practice-done', 'practice-battle']) $('#' + id).hidden = true;
   $('#practice-setup').hidden = false;
@@ -221,6 +227,10 @@ function renderSetup() {
   $$('#su-src button').forEach((b) => { const on = b.dataset.src === SU.src; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); });
   $$('#su-mode button').forEach((b) => { const on = b.dataset.mode === SU.mode; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); });
   $('#su-mode-tip').textContent = SU_MODE_TIP[SU.mode];
+  const all = SU_ALL.has(SU.mode);
+  $('#su-secs-row').hidden = SU.mode !== 'timed';
+  $$('#su-secs button').forEach((b) => { const on = Number(b.dataset.secs) === SU.secs; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); });
+  $('#su-n-row').hidden = all;
   $('#su-lists').hidden = !list;
   $('#su-book').hidden = list;
   const index = WL.index;
@@ -262,16 +272,20 @@ function renderSetup() {
   $('#su-n-custom').max = String(cap);
   if (custom && document.activeElement !== $('#su-n-custom')) $('#su-n-custom').value = String(n);
   const meta = list && index?.lists.find((l) => l.id === SU.listId);
-  $('#su-sum').textContent = list
-    ? (meta ? `从「${meta.name}」${meta.count} 个词里随机抽 ${n} 个。再来一局时接着抽没出过的。` : '')
-    : pool ? `每局 ${n} 个词。` : '';
+  const how = SU.mode === 'timed' ? `限时 ${SU.secs} 秒，拼得越多越好。` : '一个一个来，看谁活到最后。';
+  $('#su-sum').textContent = all
+    ? (list ? (meta ? `从「${meta.name}」${meta.count} 个词里随机抽 ${Math.min(ROOM_MAX_WORDS, meta.count)} 个，${how}` : '')
+      : pool ? `${Math.min(pool, ROOM_MAX_WORDS)} 个词全拿来，${how}` : '')
+    : list
+      ? (meta ? `从「${meta.name}」${meta.count} 个词里随机抽 ${n} 个。再来一局时接着抽没出过的。` : '')
+      : pool ? `每局 ${n} 个词。` : '';
   $('#su-go').disabled = list ? !meta : !pool;
 }
 
 /** 开房间要发的题目：{title, words, src, per} */
 async function setupQuestion() {
   if (SU.src === 'list') {
-    const n = Math.min(SU.n, ROOM_MAX_WORDS);
+    const n = SU_ALL.has(SU.mode) ? ROOM_MAX_WORDS : Math.min(SU.n, ROOM_MAX_WORDS); // 限时、生存抽满 100 个
     const q = await listQuestion(SU.listId, n);
     return { title: q.list.title, words: q.words, src: q.src };
   }
@@ -299,10 +313,11 @@ async function createBattle() {
   lsSet('chuanting.battleN', String(SU.n));
   if (SU.src === 'list') lsSet('chuanting.battleList', SU.listId);
   lsSet('chuanting.battleMode', SU.mode);
+  lsSet('chuanting.battleSecs', String(SU.secs));
   loading(true, '正在开房间…');
   try {
     const q = await setupQuestion();
-    const r = await roomApi('/api/challenges', { kind: 'battle', token: roomId(), name, mode: SU.mode, ...q }, { retry: false });
+    const r = await roomApi('/api/challenges', { kind: 'battle', token: roomId(), name, mode: SU.mode, secs: SU.secs, ...q }, { retry: false });
     $('#practice-setup').hidden = true;
     SU.onDone?.();
     SU.onDone = null;
@@ -439,7 +454,11 @@ if (typeof document !== 'undefined' && $('#practice-setup')) {
   $('#su-book-pick').addEventListener('change', (e) => { SU.pick = e.target.value; renderSetup(); });
   $('#su-mode').addEventListener('click', (e) => {
     const b = e.target.closest?.('[data-mode]');
-    if (b) { SU.mode = b.dataset.mode === 'quiz' ? 'quiz' : 'race'; renderSetup(); }
+    if (b) { SU.mode = SU_MODES.includes(b.dataset.mode) ? b.dataset.mode : 'race'; renderSetup(); }
+  });
+  $('#su-secs').addEventListener('click', (e) => {
+    const b = e.target.closest?.('[data-secs]');
+    if (b) { SU.secs = Number(b.dataset.secs) || 60; renderSetup(); }
   });
   $('#su-n').addEventListener('click', (e) => {
     const b = e.target.closest?.('[data-n]');

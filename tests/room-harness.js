@@ -57,7 +57,7 @@ function harness({ search = '', info = {}, confirmAnswer = true, items = [], gro
         if (net.createFails > 0) { net.createFails--; throw new TypeError('network down'); }
         const src = body.src?.type === 'list' ? { type: 'list', id: body.src.id, name: body.src.name } : { type: 'book' };
         return json({ ...meta, code: 'BATTLE', title: body.title, players: 0, kind: body.kind, count: body.per || body.words.length,
-          pool: body.words.length, src, mode: body.mode === 'quiz' ? 'quiz' : 'race' }, 201);
+          pool: body.words.length, src, mode: ['quiz', 'timed', 'survival'].includes(body.mode) ? body.mode : 'race', secs: body.secs || 60 }, 201);
       }
       if (p.startsWith('/api/challenges/K7M2QX?token=')) {
         if (net.infoFails > 0) { net.infoFails--; throw new TypeError('network down'); }

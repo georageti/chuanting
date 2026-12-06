@@ -89,9 +89,9 @@ export class RoomDO extends DurableObject {
   }
 
   // ---------- RPC 方法（给 Worker 调，必须是类上的普通方法） ----------
-  create({ code, title, creator, words, token, ttl, src, per, mode }) { return safe(async () => {
+  create({ code, title, creator, words, token, ttl, src, per, mode, secs }) { return safe(async () => {
     if (await this.ctx.storage.get('meta')) return { status: 409, error: '房间码已被占用' };
-    const m = B.newBattle({ code, title, creator, token, words, now: Date.now(), ttl, src, per, mode });
+    const m = B.newBattle({ code, title, creator, token, words, now: Date.now(), ttl, src, per, mode, secs });
     await this.#commit(m);
     return { status: 201, body: publicMeta(m) };
   }); }

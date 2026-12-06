@@ -361,6 +361,7 @@ function showCard() {
   $('#peek').hidden = !word || !!P.battle; // 对战里不能偷看
   $('#known-btn').hidden = !!P.battle;
   $('#give-up').innerHTML = `${P.battle ? '跳过这个词' : '不会，看答案'} <kbd>⇧</kbd><kbd>↵</kbd>`;
+  if (P.battle) battleCells(BT.st?.me?.id); // 积分条上自己的字母格换成这个词的（不然一直亮着上一个词）
   $('#answer-form').hidden = word;
   $('#typer-box').hidden = !word;
   $('#ime-tip').hidden = true;
@@ -588,7 +589,7 @@ async function finish(correct) {
   }
   $('#feedback').innerHTML = word
     ? (correct ? `<span class="ok">拼对了${st.mistakes ? `，错了 ${st.mistakes} 次` : ''}${st.hinted ? '，偷看过' : ''}</span>`
-      : P.battle ? `<span class="bad">${st.timeout ? '时间到' : st.skipped ? '跳过了' : '没拼出来'}，这个词不算完成</span>`
+      : P.battle ? `<span class="bad">${st.timeout ? '时间到' : st.skipped ? '跳过了' : '没拼出来'}，${P.battle.survival ? lifeLeftText() : '这个词不算完成'}</span>`
       : '<span class="bad">这次没拼出来，明天会再练</span>')
     : correct
       ? `<span class="ok">${c.kind === 'sentence' ? '听写对了' : '拼对了'}${st.mistakes ? `，错了 ${st.mistakes} 次` : ''}</span>`

@@ -534,6 +534,11 @@ input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent);
 .bt-row__s { min-width: 4.5em; text-align: right; font-size: var(--t-small); }
 .bt-row__nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .bt-row .chip { flex-shrink: 0; }
+/* 大厅、名次表的名字一栏按剩下的地方算，不按内容撑宽整页（生存的“第 12 个词出局”“活到最后 ♥♥♥”标签很长，手机上会把页面撑出横向滚动） */
+.bt-row:not(.bt-row--race) .ch-row__name { width: 0; }
+/* 地方不够时先缩“出局 / 活到最后”的标签（省略号），名字至少留着（最长 7 个字宽） */
+.bt-row:not(.bt-row--race) .bt-row__nm { flex-shrink: 0; max-width: 7em; }
+.bt-row .chip.bt-fate { display: inline-block; line-height: 24px; flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* 比赛中的一行：名字按本来的宽度，进度条占剩下的地方（窄屏上先缩进度条） */
 .bt-row--race .ch-row__name { flex: 0 1 auto; max-width: 55%; }
 .bt-row__bar { flex: 1 1 auto; min-width: 24px; }
@@ -619,9 +624,23 @@ body.is-quiz #next { display: none; }
 .bt-tot__dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--pc); }
 .bt-tot__n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bt-totals__list b { min-width: 2.5em; text-align: right; font: 600 var(--t-lead)/1 var(--font-display); color: var(--pc); }
+/* 第 3 期：生存的小红心（积分条、比赛中的名单、结束页“活到最后”）、出局的人变淡、出局后看别人比 */
+.sb__hp { flex: none; font-size: 10px; line-height: 1; letter-spacing: -1px; color: var(--bad); white-space: nowrap; }
+.sb__hp s { text-decoration: none; color: var(--fill-3); }
+.sb__p.is-out { opacity: .5; }
+.bt-row__bar .sb__hp { font-size: 12px; }
+.bt-fate .sb__hp { font-size: 11px; }
+.bt-watch { margin-top: var(--s-3); }
+.bt-watch > p { margin: 0 0 var(--s-2); }
+.bt-watch__w b { font-size: var(--t-lead); }
 @media (prefers-reduced-motion: reduce) {
   .sb__p { transition: none; }
   .sb__float { animation-duration: .01ms; }
+}
+/* 窄一点的窗口（平板竖屏、手机）：生存的标签写短（“第 12 词出局”、只有小红心），名次表间距收紧一点 */
+@media (max-width: 720px) {
+  .bt-long { display: none; }
+  .bt-row:not(.bt-row--race) { gap: var(--s-3); }
 }
 @media (max-width: 520px) {
   .bt-big { font-size: 88px; }
@@ -630,6 +649,11 @@ body.is-quiz #next { display: none; }
   .sb__n { max-width: 4.5em; }
   .sb__cells { max-width: 52px; }
   .bt-row__avg, .bt-row__best { display: none; }
+  /* 名次表在手机上收紧列宽和间距，给名字和“第 12 词出局”多留地方 */
+  .bt-row:not(.bt-row--race) { gap: var(--s-2); }
+  .bt-row .ch-row__rank { width: 1.5em; }
+  .bt-head .ch-row__rank { white-space: nowrap; }
+  .bt-row .ch-row__done { min-width: 2.5em; }
   .bt-totals { padding: var(--s-5); }
   .podium__s { font-size: var(--t-lead); }
 }

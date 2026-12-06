@@ -2,7 +2,8 @@
 // 用真的 HTTP 请求走一遍：跨域、开房间、旧的挑战接口回 410、超限被拒、过期后 404；
 // 词库对战：种子只给房主、房主换题、开赛后位置往后挪；
 // 对战用真的 WebSocket 走一遍：来源检查、对时、准备、房主移交、开赛、按顺序计分、断线重连、开赛后进不来、宽限期结束、排名；
-// 第 2 期：打字进度转发（不存盘、限速）、换玩法、抢答一局（提前结束、拼对后等 1 秒、没人拼对等满 3 秒、揭晓、积分、房间总分）。
+// 第 2 期：打字进度转发（不存盘、限速）、换玩法、抢答一局（提前结束、拼对后等 1 秒、没人拼对等满 3 秒、揭晓、积分、房间总分）；
+// 第 3 期：限时一局（选秒数、到点统一结束、到点后 1.5 秒内送到的还算）、生存一局（扣命、超时、出局、只剩一个人时结束）。
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -13,7 +14,7 @@ import assert from 'node:assert/strict';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = 8799, TTL = 30000; // 房间的有效期：要够跑完对战的各步，最后一步等它过期
 const BT = { BATTLE_COUNTDOWN_MS: 800, BATTLE_GRACE_MS: 1500, BATTLE_HOST_MS: 1200, BATTLE_LOBBY_DROP_MS: 3000, BATTLE_RACE_DROP_MS: 2500,
-  BATTLE_QUIZ_MAX_MS: 3000, BATTLE_QUIZ_AFTER_MS: 1000, BATTLE_REVEAL_MS: 800 };
+  BATTLE_QUIZ_MAX_MS: 3000, BATTLE_QUIZ_AFTER_MS: 1000, BATTLE_REVEAL_MS: 800, BATTLE_TIMED_MS: 2500 };
 const BASE = `http://127.0.0.1:${PORT}`;
 const ORIGIN = 'http://127.0.0.1:8795';
 const persist = mkdtempSync(join(tmpdir(), 'chuanting-room-'));
@@ -385,6 +386,68 @@ try {
     assert.deepEqual(fin.totals.map((t) => t.score), [10, 10]);
     assert.equal(fin.totals.filter((t) => t.wins === 1).length, 1, '第一名记一次赢');
     for (const c of [Q, R]) c.ws.close();
+  });
+
+  await step('限时：开房时选秒数，房主能改；题库全拿来；到点统一结束，到点后 1.5 秒内送到的成绩还算；不开宽限', async () => {
+    const made = await call('POST', '/api/challenges', { kind: 'battle', token: tok('t'), name: '计时员', title: '限时', words: WORDS, mode: 'timed', secs: 90, per: 1 });
+    assert.deepEqual([made.status, made.data.mode, made.data.secs], [201, 'timed', 90]);
+    const tc = made.data.code;
+    assert.deepEqual([(await call('GET', `/api/challenges/${tc}`)).data.secs, made.data.count], [90, 3]);
+    const T = connect(tc, tok('t'), '计时员'), U = connect(tc, tok('u'), '小周');
+    await T.until((c) => c.state()?.players.length === 2, '两个人都进来了');
+    U.send({ t: 'secs', n: 60 });
+    await U.until((c) => c.msgs.find((m) => m.t === 'error' && /只有房主能改限时/.test(m.error)), '不是房主不能改');
+    T.send({ t: 'secs', n: 120 });
+    await U.until((c) => c.state()?.secs === 120, '房主改成 120 秒，大家马上看到');
+    T.send({ t: 'start' });
+    const st = await U.until((c) => c.state()?.state === 'playing' && c.state(), '开始', 5000);
+    assert.equal(st.endAt, st.startAt + 2500, '测试里一局改成 2.5 秒');
+    assert.equal(U.msgs.filter((m) => m.t === 'words').at(-1).words.length, 3);
+    T.send(W(0, true, { round: 1 }));
+    T.send(W(1, true, { round: 1 }));
+    U.send(W(0, true, { round: 1 }));
+    await U.until((c) => c.state()?.players.every((p) => p.idx >= 1) && c.state().players.some((p) => p.idx === 2), '成绩都送到了');
+    assert.equal(U.state().graceEndAt, null);
+    // 到点后 0.3 秒才送到的还算
+    await sleep(Math.max(0, st.endAt + 300 - Date.now()));
+    assert.equal(U.state().state, 'playing');
+    U.send(W(1, true, { round: 1 }));
+    const fin = await T.until((c) => c.state()?.state === 'finished' && c.state(), '到点后 1.5 秒统一结束', 5000);
+    assert.ok(Date.now() >= st.endAt + 1400, '没有提前结束');
+    assert.deepEqual(fin.players.map((p) => [p.name, p.rank, p.score, p.done, p.cut]), [['计时员', 1, 20, 2, false], ['小周', 2, 20, 2, false]]);
+    for (const c of [T, U]) c.ws.close();
+  });
+
+  await step('生存：每人 3 条命，拼错、跳过、超时各扣一条；没命出局；只剩一个人时揭晓完这个词就结束', async () => {
+    const SIX = [...WORDS, { key: 'cherry' }, { key: 'grape' }, { key: 'lemon' }];
+    const made = await call('POST', '/api/challenges', { kind: 'battle', token: tok('s'), name: '老李', title: '生存', words: SIX, mode: 'survival' });
+    assert.deepEqual([made.status, made.data.mode], [201, 'survival']);
+    const S = connect(made.data.code, tok('s'), '老李'), V = connect(made.data.code, tok('v'), '小吴');
+    await V.until((c) => c.state()?.players.length === 2, '两个人都进来了');
+    S.send({ t: 'start' });
+    const q = (c) => c.state()?.q;
+    await V.until((c) => c.state()?.state === 'playing' && q(c)?.i === 0, '开始，第 1 个词', 5000);
+    assert.equal(V.state().lives, 3);
+    const lose = async (i, how) => {
+      S.send(W(i, true, { round: 1, ms: 300 }));
+      if (how) V.send(W(i, false, { round: 1, ...(how === 'skip' ? { skipped: true } : {}) }));
+      return V.until((c) => q(c)?.i === i && q(c).end != null && q(c), `第 ${i + 1} 个词揭晓`, 5000);
+    };
+    let r = await lose(0, 'bad');
+    assert.deepEqual(r.res.map((x) => [x.name, x.pts, x.lost, x.lives, x.out]), [['老李', 10, false, 3, false], ['小吴', 0, true, 2, false]]);
+    await V.until((c) => q(c)?.i === 1 && q(c).end == null, '进第 2 个词', 3000);
+    r = await lose(1, 'skip');
+    assert.equal(r.res.find((x) => x.name === '小吴').lives, 1);
+    await V.until((c) => q(c)?.i === 2 && q(c).end == null, '进第 3 个词', 3000);
+    r = await lose(2, null); // 小吴不答：老李拼对 1 秒后结束，超时扣最后一条命
+    assert.deepEqual(r.res.find((x) => x.name === '小吴'), { ...r.res.find((x) => x.name === '小吴'), timeout: true, lives: 0, out: true });
+    assert.deepEqual(V.state().players.find((p) => p.name === '小吴').outAt, 2);
+    assert.equal(V.state().state, 'playing', '先揭晓');
+    const fin = await S.until((c) => c.state()?.state === 'finished' && c.state(), '只剩老李：揭晓完结束', 4000);
+    assert.deepEqual(fin.players.map((p) => [p.name, p.rank, p.lives, p.out, p.outAt]), [['老李', 1, 3, false, null], ['小吴', 2, 0, true, 2]]);
+    assert.equal(fin.me.marks.length, 3, '6 个词只考到第 3 个');
+    assert.deepEqual(fin.totals.map((t) => [t.name, t.wins]), [['老李', 1], ['小吴', 0]]);
+    for (const c of [S, V]) c.ws.close();
   });
 
   await step(`过期：${TTL / 1000} 秒后（测试里改短了，正式是 1 天）查询返回 404，数据被删掉，连不上`, async () => {

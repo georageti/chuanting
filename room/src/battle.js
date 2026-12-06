@@ -26,6 +26,12 @@
 // - 连对加成（两种玩法都有）：连续拼对第 3 个起，第 3 个 +2，第 4 个 +4……每个最多加 10；拼错、跳过、超时就断；
 // - 排名先比积分，再比用时（竞速比拼完的时间，抢答比拼对的词一共用了几秒），再比谁先进房间；
 // - 房间总分（totals）：每局结束时把这一局的积分加到房间总分上，再来一局不清零。
+// 第 3 期又加了两种（对战升级方案第三节第 3 条）：
+// - 'timed' 限时：房主选 60 / 90 / 120 秒（secs），题库里的词全部拿来，各拼各的（和竞速一样记分），到点（endAt）统一结束，
+//   比谁拼对得多、积分高。没有“第一名拼完后 60 秒”的宽限；到点后 1.5 秒内送到的成绩还算（网络慢）；
+// - 'survival' 生存：节奏和抢答一样（一个词一个词来，计分也一样），每人 3 条命（lives），拼错、跳过、超时扣一条，
+//   没命了就出局（out，记下在第几个词出局 outAt），出局的人只能看。两个人以上开局的，只剩一个人（或者没人）活着时，
+//   揭晓完这个词就结束；一个人玩就玩到没命或者词出完。名次先比活得久（没出局的最好），再比剩几条命，再比积分。
 // 实时打字进度（打到第几个字母、刚才那一下对没对）不经过这里：room.js 直接转发给别人，不存盘。
 import { BadRequest, uniqueName, cleanText, cleanWords, LIMITS, DAY, missCounts } from './common.js';
 
@@ -33,11 +39,14 @@ export const BATTLE_TTL = DAY;
 export const DEFAULTS = { countdown: 3500, grace: 60000, hostGrace: 15000, lobbyDrop: 30000, raceDrop: 60000, maxPlayers: 8,
   quizMax: 20000, quizAfter: 5000, reveal: 3000 };
 export const PER_DEFAULT = 10;
-export const MODES = ['race', 'quiz'];
+export const MODES = ['race', 'quiz', 'timed', 'survival'];
 export const RACE_PTS = 10;
 export const QUIZ_PTS = [10, 7, 5];
 export const QUIZ_MIN = 3;
+export const SECS = [60, 90, 120];
+export const LIVES = 3;
 const LAG = 2500; // 抢答：客户端报的用时最多比服务器收到的时间早这么多（网络慢的手机也够用）
+export const LATE = 1500; // 限时：到点后这么久以内送到的成绩还算，之后统一结束
 
 /** 时间参数：正式环境用默认值；端到端测试用环境变量改短 */
 export function config(env = {}) {
@@ -51,6 +60,7 @@ export function config(env = {}) {
     quizMax: n(env.BATTLE_QUIZ_MAX_MS, DEFAULTS.quizMax),
     quizAfter: n(env.BATTLE_QUIZ_AFTER_MS, DEFAULTS.quizAfter),
     reveal: n(env.BATTLE_REVEAL_MS, DEFAULTS.reveal),
+    timed: n(env.BATTLE_TIMED_MS, 0), // 限时一局多长：0 就按房主选的秒数
     maxPlayers: DEFAULTS.maxPlayers,
   };
 }
@@ -62,7 +72,12 @@ const clampInt = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.floor(Number(v) |
 /** 玩法：不认识的当竞速 */
 export const cleanMode = (v) => (MODES.includes(v) ? v : 'race');
 export const modeOf = (m) => cleanMode(m.mode);
-const isQuiz = (m) => modeOf(m) === 'quiz';
+/** 一个词一个词来的玩法（抢答、生存） */
+const isQuiz = (m) => modeOf(m) === 'quiz' || modeOf(m) === 'survival';
+const isTimed = (m) => modeOf(m) === 'timed';
+const isSurvival = (m) => modeOf(m) === 'survival';
+/** 限时几秒：不认识的当 60 秒 */
+export const cleanSecs = (v) => (SECS.includes(Number(v)) ? Number(v) : SECS[0]);
 
 /** 连对加成：连续拼对第 streak 个（从 1 数）能多拿几分 */
 export const comboBonus = (streak) => (streak >= 3 ? Math.min(10, 2 * (streak - 2)) : 0);
@@ -97,20 +112,24 @@ export function cleanSrc(raw) {
   return { type: 'list', id, name: cleanText(raw.name, 20, id), seed, cursor };
 }
 
-export function newBattle({ code, title, creator, token, words, now, ttl, src = { type: 'book' }, per, mode }) {
+export function newBattle({ code, title, creator, token, words, now, ttl, src = { type: 'book' }, per, mode, secs }) {
   // 房主先记成发起人；发起人一直没连上来，15 秒后照常移交。
   // 词库对战每局就考发来的这些词；生词本出题时按开房时选的每局词数（没选就是 10 个）从里面抽
   per = src.type === 'list' ? words.length : clampInt(per ?? PER_DEFAULT, 1, words.length);
   return { kind: 'battle', code, title, creator, creatorToken: token, src, pool: words, per, used: [], stale: false,
-    words, createdAt: now, expireAt: now + ttl, ttl, round: 1, mode: cleanMode(mode), q: null, totals: {},
-    state: 'lobby', host: token, hostAwayAt: now, startAt: null, graceEndAt: null, endedAt: null, players: {} };
+    words, createdAt: now, expireAt: now + ttl, ttl, round: 1, mode: cleanMode(mode), secs: cleanSecs(secs), q: null, totals: {},
+    state: 'lobby', host: token, hostAwayAt: now, startAt: null, endAt: null, graceEndAt: null, endedAt: null, players: {} };
 }
 
 const isList = (m) => m.src?.type === 'list';
 
 // 这个版本之前开的房间没有 pool 和 per：题库就是 words，每局全部都考
 export const poolOf = (m) => m.pool || m.words;
-export const perOf = (m) => Math.max(1, Math.min(poolOf(m).length, m.per || poolOf(m).length));
+const perSet = (m) => Math.max(1, Math.min(poolOf(m).length, m.per || poolOf(m).length));
+/** 这一局几个词：限时、生存把题库全拿来（拼得完、活得久就一直有词），其他玩法按房主选的 */
+export const perOf = (m) => (isTimed(m) || isSurvival(m) ? poolOf(m).length : perSet(m));
+/** 限时一局多少毫秒 */
+const timedMs = (m, cfg) => cfg.timed || cleanSecs(m.secs) * 1000;
 
 function shuffle(list, random = Math.random) {
   const out = list.slice();
@@ -148,9 +167,9 @@ export function draw(m, random = Math.random) {
   return { words, used: words.map((w) => w.key) };
 }
 
-/** 每局开始时选手要清空的东西：进度、按键、积分、连对 */
+/** 每局开始时选手要清空的东西：进度、按键、积分、连对、命 */
 const FRESH = () => ({ idx: 0, marks: [], keys: { ok: 0, total: 0 }, lastAt: null, doneAt: null, finished: false, left: false, cut: false,
-  score: 0, streak: 0, best: 0, fastest: null });
+  score: 0, streak: 0, best: 0, fastest: null, lives: LIVES, out: false, outAt: null });
 
 /** 进房间或重连。新人只能在大厅里进，人满了不能进 */
 export function join(m, { token, name, now }, cfg) {
@@ -178,18 +197,30 @@ export function setOffline(m, token, now) {
   return true;
 }
 
-/** 这一局结束：没拼完的按当时的进度算；这一局的积分加进房间总分（第一名记一次“赢”） */
+/** 这一局结束：没拼完的按当时的进度算（只有竞速记“没拼完”）；这一局的积分加进房间总分（第一名记一次“赢”） */
 function endRace(m, now) {
   m.state = 'finished';
   m.endedAt = now;
-  for (const p of list(m)) if (!p.finished) { p.finished = true; if (p.idx < m.words.length) p.cut = true; }
+  const race = modeOf(m) === 'race';
+  for (const p of list(m)) if (!p.finished) { p.finished = true; if (race && p.idx < m.words.length) p.cut = true; }
   m.totals ||= {};
-  ranked(m).forEach((x, k) => {
+  const all = ranked(m), surv = isSurvival(m) && all.length > 1; // 生存：活到最后就算赢，哪怕没得分
+  all.forEach((x, k) => {
     const t = m.totals[x.p.token] || { pid: x.p.pid, score: 0, rounds: 0, wins: 0 };
-    Object.assign(t, { name: x.p.name, score: t.score + x.score, rounds: t.rounds + 1, wins: t.wins + (k === 0 && x.score > 0 ? 1 : 0) });
+    Object.assign(t, { name: x.p.name, score: t.score + x.score, rounds: t.rounds + 1, wins: t.wins + (k === 0 && (x.score > 0 || surv) ? 1 : 0) });
     m.totals[x.p.token] = t;
   });
 }
+
+/** 生存：中途退出、掉线太久的人算在这里出局（排在这个词出局的人后面、上一个词出局的人前面；揭晓时走的算活过了这个词） */
+function leave(m, p) {
+  p.finished = true;
+  p.left = true;
+  if (isSurvival(m)) p.outAt = m.q ? m.q.i + (m.q.end != null ? 0.5 : -0.5) : -1;
+}
+
+/** 生存：还活着几个人 */
+const aliveOf = (m) => list(m).filter((p) => !p.finished).length;
 
 // ---------- 抢答 ----------
 /** 这个词最晚什么时候结束：开始后 20 秒，有人拼对了就是那之后 5 秒，取早的 */
@@ -203,20 +234,23 @@ function startQuiz(m) {
   m.q = { i: 0, at: m.startAt, first: null, end: null, next: null };
 }
 
-/** 揭晓完了：进下一个词（开始时间就是揭晓结束的时间，各端提前知道，自己按点开始），没有下一个就结束 */
+/** 生存：该结束了吗（两个人以上开局的只剩一个人活着，或者没人活着） */
+const survivalOver = (m) => isSurvival(m) && (aliveOf(m) === 0 || ((m.starters || 0) >= 2 && aliveOf(m) <= 1));
+
+/** 揭晓完了：进下一个词（开始时间就是揭晓结束的时间，各端提前知道，自己按点开始），没有下一个（或者生存分出胜负了）就结束 */
 function nextWord(m, now) {
   const q = m.q;
-  if (q.i + 1 < m.words.length) m.q = { i: q.i + 1, at: q.next, first: null, end: null, next: null };
+  if (q.i + 1 < m.words.length && !survivalOver(m)) m.q = { i: q.i + 1, at: q.next, first: null, end: null, next: null };
   else endRace(m, now);
 }
 
-/** 这个词结束：没答的算超时，拼对的按用时排先后，统一算分 */
+/** 这个词结束：没答的算超时，拼对的按用时排先后，统一算分；生存模式没拼对的扣一条命，没命了出局 */
 function endWord(m, at, cfg) {
   const q = m.q, i = q.i, ps = list(m);
   q.end = at;
   q.next = at + cfg.reveal;
   for (const p of ps) {
-    if (p.marks[i] || p.finished) continue; // 中途退出的人不再记
+    if (p.marks[i] || p.finished) continue; // 中途退出的人、出局的人不再记
     p.marks[i] = { ok: false, skipped: false, timeout: true, mistakes: 0 };
     p.idx = i + 1;
   }
@@ -225,6 +259,10 @@ function endWord(m, at, cfg) {
   for (const p of ps) {
     const mk = p.marks[i];
     if (mk && mk.pts == null) award(p, mk, QUIZ_PTS[mk.place - 1] ?? QUIZ_MIN);
+    if (!isSurvival(m) || !mk || mk.ok || p.finished || mk.lost) continue;
+    mk.lost = true;
+    p.lives = Math.max(0, (p.lives ?? LIVES) - 1);
+    if (p.lives === 0) Object.assign(p, { out: true, outAt: i, finished: true });
   }
 }
 
@@ -271,10 +309,13 @@ export function tick(m, now, cfg) {
   }
   if (m.state === 'playing') {
     for (const p of list(m)) {
-      if (!p.finished && !p.online && p.offlineAt != null && now >= p.offlineAt + cfg.raceDrop) { p.finished = true; p.left = true; changed = true; }
+      if (!p.finished && !p.online && p.offlineAt != null && now >= p.offlineAt + cfg.raceDrop) { leave(m, p); changed = true; }
     }
     if (isQuiz(m) && m.q && tickQuiz(m, now, cfg)) changed = true;
-    if (m.state === 'playing' && (list(m).every((p) => p.finished) || (m.graceEndAt != null && now >= m.graceEndAt))) { endRace(m, now); changed = true; }
+    // 生存：大家都出局了也先揭晓完这个词（下一步 nextWord 会结束）
+    const reveal = isSurvival(m) && m.q?.end != null;
+    const timeUp = isTimed(m) && m.endAt != null && now >= m.endAt + LATE;
+    if (m.state === 'playing' && ((list(m).every((p) => p.finished) && !reveal) || timeUp || (m.graceEndAt != null && now >= m.graceEndAt))) { endRace(m, now); changed = true; }
   }
   return changed;
 }
@@ -290,6 +331,7 @@ export function nextAt(m, cfg) {
   if (m.state === 'playing') {
     for (const p of list(m)) if (!p.finished && !p.online && p.offlineAt != null) t.push(p.offlineAt + cfg.raceDrop);
     if (m.graceEndAt != null) t.push(m.graceEndAt);
+    if (isTimed(m) && m.endAt != null) t.push(m.endAt + LATE);
     if (isQuiz(m) && m.q) t.push(m.q.end == null ? deadline(m, cfg) : m.q.next);
   }
   return Math.min(...t);
@@ -334,6 +376,8 @@ export function handle(m, token, msg, now, cfg) {
       m.stale = false;
       m.state = 'countdown';
       m.startAt = now + cfg.countdown;
+      m.endAt = isTimed(m) ? m.startAt + timedMs(m, cfg) : null;
+      m.starters = list(m).length;
       m.hostAwayAt = null;
       m.q = null;
       return { changed: true, started: true };
@@ -347,6 +391,7 @@ export function handle(m, token, msg, now, cfg) {
       const i = Math.floor(Number(msg.i));
       if (!(i >= 0)) return { error: '进度不对' };
       if (isQuiz(m)) return quizWord(m, p, i, msg, now);
+      if (isTimed(m) && m.endAt != null && now > m.endAt + LATE) return { ack: true }; // 限时：到点后太久才送到的不算
       if (i < p.idx) return { ack: true }; // 断线重连后重发的，已经算过了
       if (i !== p.idx || i >= m.words.length) return { error: '进度对不上，请刷新页面', ack: true };
       const skipped = msg.skipped === true, at = Math.max(0, now - m.startAt);
@@ -359,19 +404,19 @@ export function handle(m, token, msg, now, cfg) {
       if (p.idx >= m.words.length) {
         p.finished = true;
         p.doneAt = p.lastAt;
-        if (m.graceEndAt == null) m.graceEndAt = now + cfg.grace;
+        if (m.graceEndAt == null && !isTimed(m)) m.graceEndAt = now + cfg.grace; // 限时到点才结束，不用宽限
       }
       return { changed: true };
     }
     case 'quit':
       if (m.state !== 'countdown' && m.state !== 'playing') return {};
-      if (!p.finished) { p.finished = true; p.left = true; }
+      if (!p.finished) leave(m, p);
       return { changed: true };
     case 'again': {
       if (m.state !== 'finished') return {};
       if (m.host !== token && m.players[m.host]?.online) return { error: '只有房主能开下一局' };
       Object.assign(m, { state: 'lobby', round: (m.round || 1) + 1, host: token, hostAwayAt: null,
-        startAt: null, graceEndAt: null, endedAt: null, q: null, stale: isList(m) }); // 题目开赛时再抽；词库对战等房主发下一局的词
+        startAt: null, endAt: null, graceEndAt: null, endedAt: null, q: null, starters: null, stale: isList(m) }); // 题目开赛时再抽；词库对战等房主发下一局的词
       // 一直有人在玩的房间不过期（每开一局，过期时间往后推到“现在 + 房间时长”）
       m.expireAt = Math.max(m.expireAt, now + (m.ttl || BATTLE_TTL));
       for (const q of list(m)) {
@@ -388,11 +433,19 @@ export function handle(m, token, msg, now, cfg) {
       m.mode = mode;
       return { changed: true };
     }
+    case 'secs': {
+      if (m.state !== 'lobby') return {};
+      if (m.host !== token) return { error: '只有房主能改限时' };
+      const secs = cleanSecs(msg.n);
+      if (secs === cleanSecs(m.secs)) return {};
+      m.secs = secs;
+      return { changed: true };
+    }
     case 'per': {
       if (m.state !== 'lobby') return {};
       if (m.host !== token) return { error: '只有房主能改每局词数' };
       const n = clampInt(msg.n, 1, poolOf(m).length);
-      if (n === perOf(m)) return {};
+      if (n === perSet(m)) return {};
       m.per = n;
       return { changed: true };
     }
@@ -431,7 +484,7 @@ export function stats(p, m) {
   const timed = oks.filter((x) => x.ms != null), sum = timed.reduce((a, x) => a + x.ms, 0);
   return { done: oks.length, score: p.score || 0, ms: m && isQuiz(m) ? (timed.length ? sum : null) : p.doneAt ?? p.lastAt,
     acc: p.keys.total ? Math.round((p.keys.ok / p.keys.total) * 1000) / 1000 : 0,
-    best: p.best || 0, fastest: p.fastest ?? null, avg: timed.length ? Math.round(sum / timed.length) : null };
+    best: p.best || 0, fastest: p.fastest ?? null, avg: timed.length ? Math.round(sum / timed.length) : null, lives: p.lives ?? LIVES };
 }
 
 /** 拼到了但没拼出来的词的序号（没拼到的不算） */
@@ -442,9 +495,14 @@ export function wrongOf(p) {
 }
 
 const msKey = (x) => (x.ms == null ? Number.MAX_SAFE_INTEGER : x.ms);
+/** 生存：活到第几个词（没出局的最大）；Infinity 相减是 NaN，所以单独比 */
+const lifeKey = (p) => (p.out || p.left ? p.outAt ?? -1 : Infinity);
+const desc = (x, y) => (x === y ? 0 : x < y ? 1 : -1);
 export function ranked(m) {
+  const surv = isSurvival(m);
   return list(m).map((p) => ({ p, ...stats(p, m) }))
-    .sort((a, b) => b.score - a.score || b.done - a.done || msKey(a) - msKey(b) || a.p.joinedAt - b.p.joinedAt);
+    .sort((a, b) => (surv ? desc(lifeKey(a.p), lifeKey(b.p)) || b.lives - a.lives : 0)
+      || b.score - a.score || b.done - a.done || msKey(a) - msKey(b) || a.p.joinedAt - b.p.joinedAt);
 }
 
 /** 抢答揭晓时给大家看的：这个词谁拼对了、第几个、用了多久、拿了几分 */
@@ -452,8 +510,11 @@ function quizResult(m) {
   const i = m.q.i;
   return list(m).filter((p) => p.marks[i]).map((p) => {
     const mk = p.marks[i];
-    return { id: p.pid, name: p.name, ok: mk.ok, skipped: !!mk.skipped, timeout: !!mk.timeout, ms: mk.ok ? mk.ms : null,
+    const row = { id: p.pid, name: p.name, ok: mk.ok, skipped: !!mk.skipped, timeout: !!mk.timeout, ms: mk.ok ? mk.ms : null,
       place: mk.place ?? null, pts: mk.pts || 0, bonus: mk.bonus || 0 };
+    // 生存：这个词扣了命没有、还剩几条、是不是这个词出局的
+    if (isSurvival(m)) Object.assign(row, { lost: !!mk.lost, lives: p.lives ?? LIVES, out: !!p.out && p.outAt === i });
+    return row;
   }).sort((a, b) => (a.place ?? 99) - (b.place ?? 99) || a.timeout - b.timeout);
 }
 
@@ -484,13 +545,15 @@ export function snapshot(m, token, now, cfg) {
       rank: fin ? rankOf.get(p.token) : null };
     // 抢答：当前这个词答了没有（拼对 ok / 没拼对 bad），词结束前就给大家看，分数等揭晓
     if (qi != null) row.qa = p.marks[qi] ? (p.marks[qi].ok ? 'ok' : 'bad') : null;
+    if (isSurvival(m)) Object.assign(row, { lives: s.lives, out: !!p.out, outAt: p.out || p.left ? p.outAt ?? null : null });
     if (fin && owner) row.wrong = wrongOf(p);
     return row;
   });
   const p = m.players[token];
   return {
     t: 'state', kind: 'battle', code: m.code, title: m.title, creator: m.creator, ...counts(m), max: cfg.maxPlayers, round: m.round || 1,
-    src: srcView(m, !!token && token === m.host), mode: modeOf(m), q: quizView(m, cfg), totals: totalsView(m, token),
+    src: srcView(m, !!token && token === m.host), mode: modeOf(m), secs: cleanSecs(m.secs), endAt: m.endAt ?? null, lives: LIVES,
+    q: quizView(m, cfg), totals: totalsView(m, token),
     state: m.state, now, startAt: m.startAt, graceEndAt: m.graceEndAt, expireAt: m.expireAt, players, owner,
     misses: fin ? missCounts(m.words.length, list(m).map((p) => ({ wrong: wrongOf(p), reach: p.idx }))) : null,
     me: p ? { id: p.pid, name: p.name, host: p.token === m.host, idx: p.idx, marks: p.marks, keys: p.keys, finished: p.finished,
@@ -500,7 +563,8 @@ export function snapshot(m, token, now, cfg) {
 
 /** 查询接口（GET）里给的概况：还没进房间的人用来决定显示什么 */
 export function summary(m) {
-  return { state: m.state, players: list(m).length, max: DEFAULTS.maxPlayers, round: m.round || 1, mode: modeOf(m), src: srcView(m, false), ...counts(m) };
+  return { state: m.state, players: list(m).length, max: DEFAULTS.maxPlayers, round: m.round || 1, mode: modeOf(m), secs: cleanSecs(m.secs),
+    src: srcView(m, false), ...counts(m) };
 }
 
 /** 题目来源给前端看的样子：大家都看得到是哪个词库；接着抽要用的 seed、cursor、stale 只给房主 */

@@ -176,9 +176,11 @@
           <p class="muted" id="su-book-tip"></p>
         </div>
         <div class="su-row"><span class="su-k">玩法</span>
-          <div class="seg" id="su-mode" role="group" aria-label="玩法"><button data-mode="race" class="on" aria-pressed="true">竞速</button><button data-mode="quiz" aria-pressed="false">抢答</button></div></div>
+          <div class="seg" id="su-mode" role="group" aria-label="玩法"><button data-mode="race" class="on" aria-pressed="true">竞速</button><button data-mode="quiz" aria-pressed="false">抢答</button><button data-mode="timed" aria-pressed="false">限时</button><button data-mode="survival" aria-pressed="false">生存</button></div></div>
         <p class="muted su-mode-tip" id="su-mode-tip"></p>
-        <div class="su-row"><span class="su-k">每局几个词</span>
+        <div class="su-row" id="su-secs-row" hidden><span class="su-k">限时</span>
+          <div class="seg" id="su-secs" role="group" aria-label="限时几秒"><button data-secs="60" class="on" aria-pressed="true">60 秒</button><button data-secs="90" aria-pressed="false">90 秒</button><button data-secs="120" aria-pressed="false">120 秒</button></div></div>
+        <div class="su-row" id="su-n-row"><span class="su-k">每局几个词</span>
           <div class="seg" id="su-n" role="group" aria-label="每局几个词"></div>
           <input id="su-n-custom" class="su-n-custom" type="number" min="1" max="100" inputmode="numeric" aria-label="自己填每局几个词（1 到 100）" hidden></div>
         <div class="ch-start su-go">
@@ -209,6 +211,7 @@
           <div class="bt-per" id="bt-per" hidden>
             <span class="bt-per__n"><span>玩法</span><span class="seg" id="bt-mode-seg" role="group" aria-label="玩法"></span></span>
             <label class="su-sel" id="bt-list-box" hidden><span>词库</span><select id="bt-list"></select></label>
+            <span class="bt-per__n" id="bt-secs-n" hidden><span>限时</span><span class="seg" id="bt-secs-seg" role="group" aria-label="限时几秒"></span></span>
             <span class="bt-per__n" id="bt-per-n"><span>每局几个词</span><span class="seg" id="bt-per-seg" role="group" aria-label="每局几个词"></span></span>
           </div>
           <button class="btn btn--primary" id="bt-start" hidden>开始对战<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></button>

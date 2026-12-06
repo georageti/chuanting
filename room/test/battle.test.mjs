@@ -1,5 +1,5 @@
 // node --test test/battle.test.mjs —— 实时对战的纯逻辑：进房间、房主移交、让出名额、开赛、按顺序计分、宽限期、掉线、排名；
-// 第 2 期：积分和连对、抢答、玩法切换、房间总分
+// 第 2 期：积分和连对、抢答、玩法切换、房间总分；第 3 期：限时、生存
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as B from '../src/battle.js';
@@ -575,4 +575,175 @@ test('房间总分：每局结束把积分加上去，再来一局不清零（�
   s = B.snapshot(m, tok('a'), t0 + 3000, cfg);
   assert.deepEqual(s.totals.map((t) => [t.name, t.score, t.rounds, t.wins]), [['B', 30, 2, 1], ['A', 20, 2, 1]]);
   assert.ok(!JSON.stringify(s.totals).includes(tok('a')), '总分里不带令牌');
+});
+
+// ---------- 第 3 期：限时、生存 ----------
+const timedRoom = (secs, words = TEN, per = 3) => B.newBattle({ code: 'K7M2QX', title: 'T', creator: '老张', token: tok('a'), words, per,
+  now: 0, ttl: B.BATTLE_TTL, mode: 'timed', secs });
+
+test('限时：开房时选 60/90/120 秒（不认识的当 60）；房主在大厅里改，别人不能改，开始后不能改；题库全拿来，不管每局几个词', () => {
+  assert.deepEqual([90, 45, undefined, '120'].map((s) => timedRoom(s).secs), [90, 60, 60, 120]);
+  const m = timedRoom(90);
+  B.join(m, { token: tok('a'), name: 'A', now: 0 }, cfg);
+  B.join(m, { token: tok('b'), name: 'B', now: 1 }, cfg);
+  assert.deepEqual([B.summary(m).secs, B.summary(m).count], [90, 10]);
+  assert.equal(B.handle(m, tok('b'), { t: 'secs', n: 60 }, 2, cfg).error, '只有房主能改限时');
+  assert.deepEqual(B.handle(m, tok('a'), { t: 'secs', n: 90 }, 3, cfg), {}, '没变不存');
+  assert.equal(B.handle(m, tok('a'), { t: 'secs', n: 120 }, 4, cfg).changed, true);
+  assert.equal(B.snapshot(m, tok('b'), 5, cfg).secs, 120);
+  assert.equal(B.handle(m, tok('a'), { t: 'per', n: 5 }, 6, cfg).changed, true, '每局词数照样记着（换回竞速时用）');
+  assert.equal(B.snapshot(m, tok('b'), 7, cfg).count, 10);
+  B.handle(m, tok('a'), { t: 'start' }, 100, cfg);
+  assert.equal(m.words.length, 10);
+  assert.equal(m.endAt, m.startAt + 120000);
+  assert.deepEqual(B.handle(m, tok('a'), { t: 'secs', n: 60 }, 200, cfg), {});
+  B.handle(m, tok('a'), { t: 'again' }, 300, cfg); // 还没结束：不理
+  assert.equal(m.state, 'countdown');
+  B.handle(m, tok('a'), { t: 'mode', mode: 'race' }, 300, cfg);
+  assert.equal(m.mode, 'timed', '开始后不能换玩法');
+});
+
+test('限时：到点统一结束，到点后 1.5 秒内送到的成绩还算、再晚的不算；拼完题库不开宽限；不记“没拼完”；再来一局清掉结束时间', () => {
+  const m = timedRoom(60);
+  const t0 = go(m, 'ab'), end = m.endAt;
+  assert.equal(end, t0 + 60000);
+  assert.equal(B.snapshot(m, tok('b'), t0, cfg).endAt, end);
+  assert.equal(B.nextAt(m, cfg), end + B.LATE);
+  // a：对 对 错（20 分）；b：对 对，到点后 1 秒又送到一个对的（10+10+12 = 32）
+  [[true, 1000], [true, 2000], [false, 3000]].forEach(([ok, t], i) => B.handle(m, tok('a'), word(i, ok), t0 + t, cfg));
+  B.handle(m, tok('b'), word(0, true), t0 + 1500, cfg);
+  B.handle(m, tok('b'), word(1, true), t0 + 5000, cfg);
+  assert.equal(B.tick(m, end - 1, cfg), false);
+  assert.equal(B.handle(m, tok('b'), word(2, true), end + 1000, cfg).changed, true);
+  assert.deepEqual(B.handle(m, tok('a'), word(3, true), end + B.LATE + 1, cfg), { ack: true }, 'alarm 晚到了：再晚送到的也不算');
+  assert.equal(m.players[tok('a')].idx, 3);
+  assert.equal(B.tick(m, end + B.LATE - 1, cfg), false);
+  assert.equal(B.tick(m, end + B.LATE, cfg), true);
+  assert.equal(m.state, 'finished');
+  const s = B.snapshot(m, tok('a'), end + 2000, cfg);
+  assert.deepEqual(s.players.map((p) => [p.name, p.rank, p.score, p.done, p.cut]), [['B', 1, 32, 3, false], ['A', 2, 20, 2, false]]);
+  B.handle(m, tok('a'), { t: 'again' }, end + 3000, cfg);
+  assert.equal(m.endAt, null);
+
+  // 题库小，全员拼完就提前结束（不开 60 秒宽限）；端到端测试用 BATTLE_TIMED_MS 改短
+  const c2 = B.config({ BATTLE_TIMED_MS: '3000' });
+  assert.deepEqual([c2.timed, cfg.timed], [3000, 0]);
+  const n = timedRoom(120, TEN.slice(0, 2));
+  B.join(n, { token: tok('a'), name: 'A', now: 0 }, c2);
+  B.handle(n, tok('a'), { t: 'start' }, 100, c2);
+  assert.equal(n.endAt, n.startAt + 3000);
+  B.tick(n, n.startAt, c2);
+  B.handle(n, tok('a'), word(0, true), n.startAt + 500, c2);
+  B.handle(n, tok('a'), word(1, true), n.startAt + 900, c2);
+  assert.equal(n.graceEndAt, null);
+  B.tick(n, n.startAt + 900, c2);
+  assert.equal(n.state, 'finished');
+});
+
+/** 抢答、生存：这个词按 answers 作答（[人, 'ok' | 'bad' | 'skip', 用时]），然后走到这个词结束（大家答完马上结束，不然等到点） */
+function answer(m, answers) {
+  const at = m.q.at;
+  let now = at;
+  for (const [c, how, ms] of answers) {
+    now = at + ms + 50;
+    B.handle(m, tok(c), word(m.q.i, how === 'ok', { ms, skipped: how === 'skip' }), now, cfg);
+  }
+  B.tick(m, now, cfg);
+  if (m.q.end == null) B.tick(m, B.nextAt(m, cfg), cfg);
+  return m.q.end;
+}
+const next = (m) => B.tick(m, m.q.next, cfg);
+const lives = (m) => Object.values(m.players).map((p) => p.lives);
+
+test('生存：每人 3 条命，拼错、跳过、超时扣一条；没命出局，出局的人不再记、不能答；只剩一个人时揭晓完这个词就结束', () => {
+  const m = big('survival', 10);
+  m.per = 3; // 每局词数不管用，题库全拿来
+  const t0 = go(m, 'abc');
+  assert.deepEqual([m.words.length, m.starters, m.q.i, m.q.at], [10, 3, 0, t0]);
+  assert.equal(B.snapshot(m, tok('a'), t0, cfg).lives, 3);
+  answer(m, [['a', 'ok', 1000], ['b', 'bad', 1200], ['c', 'ok', 1500]]);
+  assert.deepEqual(lives(m), [3, 2, 3]);
+  let s = B.snapshot(m, tok('a'), m.q.end, cfg);
+  assert.deepEqual(s.q.res.map((r) => [r.name, r.pts, r.lost, r.lives, r.out]), [['A', 10, false, 3, false], ['C', 7, false, 3, false], ['B', 0, true, 2, false]]);
+  next(m);
+  answer(m, [['a', 'ok', 1000], ['b', 'skip', 1100], ['c', 'bad', 1200]]);
+  assert.deepEqual(lives(m), [3, 1, 2]);
+  next(m);
+  answer(m, [['a', 'ok', 1000], ['b', 'bad', 1200]]); // c 没答：等到 a 拼对后 5 秒，算超时
+  assert.deepEqual(lives(m), [3, 0, 1]);
+  const b = m.players[tok('b')];
+  assert.deepEqual([b.out, b.outAt, b.finished, b.left], [true, 2, true, false]);
+  s = B.snapshot(m, tok('a'), m.q.end, cfg);
+  assert.deepEqual(s.q.res.find((r) => r.name === 'B').out, true);
+  assert.deepEqual(s.q.res.find((r) => r.name === 'C').timeout, true);
+  assert.deepEqual(s.players.map((p) => [p.name, p.lives, p.out, p.outAt]), [['A', 3, false, null], ['B', 0, true, 2], ['C', 1, false, null]]);
+  next(m);
+  assert.equal(m.q.i, 3, '还有两个人活着，接着来');
+  assert.deepEqual(B.handle(m, tok('b'), word(3, true, { ms: 500 }), m.q.at + 600, cfg), { ack: true }, '出局的人不能答');
+  answer(m, [['a', 'ok', 1000], ['c', 'bad', 1500]]); // 不等出局的人：两个活着的答完就结束
+  assert.equal(m.q.end, m.q.at + 1550);
+  assert.equal(b.marks[3], undefined, '出局的人不记超时');
+  assert.equal(m.state, 'playing', '先揭晓这个词');
+  next(m);
+  assert.equal(m.state, 'finished', '只剩 A 活着：结束');
+  // A 每个都对：10 + 10 + 12 + 14；C 第 1 个第 2 名 7 分
+  s = B.snapshot(m, tok('a'), m.endedAt, cfg);
+  assert.deepEqual(s.players.map((p) => [p.name, p.rank, p.lives, p.score, p.outAt]), [['A', 1, 3, 46, null], ['C', 2, 0, 7, 3], ['B', 3, 0, 0, 2]]);
+  assert.equal(s.players[0].cut, false);
+  assert.deepEqual(s.totals.map((t) => [t.name, t.wins]), [['A', 1], ['C', 0], ['B', 0]]);
+});
+
+test('生存：同一个词出局的按积分排；中途退出算在这个词出局的人后面（揭晓时退出算活过了这个词）；活到最后没得分也算赢', () => {
+  let m = big('survival', 10);
+  go(m, 'abc');
+  answer(m, [['a', 'ok', 1000], ['b', 'ok', 1200], ['c', 'ok', 1400]]); // 10 / 7 / 5
+  next(m);
+  m.players[tok('b')].lives = 1;
+  m.players[tok('c')].lives = 1;
+  answer(m, [['a', 'ok', 1000], ['b', 'bad', 1100], ['c', 'bad', 1200]]);
+  next(m);
+  assert.deepEqual(B.ranked(m).map((x) => [x.p.name, x.p.outAt, x.score]), [['A', null, 20], ['B', 1, 7], ['C', 1, 5]]);
+
+  m = big('survival', 10);
+  go(m, 'abcd');
+  B.handle(m, tok('d'), { t: 'quit' }, m.q.at + 100, cfg); // 第 1 个词还没结束就走了
+  answer(m, [['a', 'bad', 1000], ['b', 'bad', 1100], ['c', 'bad', 1200]]);
+  assert.equal(m.players[tok('d')].marks[0], undefined);
+  m.players[tok('c')].lives = 1;
+  next(m);
+  answer(m, [['a', 'bad', 1000], ['b', 'ok', 1100], ['c', 'bad', 1200]]); // c 出局（outAt 1）
+  B.handle(m, tok('b'), { t: 'quit' }, m.q.end + 100, cfg); // 揭晓时 b 走了：算活过了第 2 个词
+  assert.equal(m.state, 'playing');
+  next(m);
+  assert.equal(m.state, 'finished', '只剩 A');
+  const s = B.snapshot(m, tok('a'), m.endedAt, cfg);
+  assert.deepEqual(s.players.map((p) => [p.name, p.outAt, p.score, p.lives]), [['A', null, 0, 1], ['B', 1.5, 10, 2], ['C', 1, 0, 0], ['D', -0.5, 0, 3]]);
+  assert.deepEqual(s.totals.map((t) => [t.name, t.score, t.wins]), [['B', 10, 0], ['A', 0, 1], ['C', 0, 0], ['D', 0, 0]], 'A 一分没得，但活到最后，记一次赢');
+});
+
+test('生存：一个人玩就玩到没命或者词出完；大家同时出局也先揭晓完这个词再结束', () => {
+  let m = big('survival', 3);
+  go(m, 'a');
+  answer(m, [['a', 'bad', 1000]]);
+  next(m);
+  answer(m, [['a', 'ok', 1000]]);
+  next(m);
+  answer(m, [['a', 'skip', 1000]]);
+  next(m);
+  assert.equal(m.state, 'finished', '词出完了');
+  assert.deepEqual([m.players[tok('a')].lives, m.players[tok('a')].out], [1, false]);
+
+  m = big('survival', 10);
+  go(m, 'ab');
+  m.players[tok('a')].lives = 1;
+  m.players[tok('b')].lives = 1;
+  answer(m, [['a', 'bad', 1000], ['b', 'skip', 1100]]);
+  assert.deepEqual(Object.values(m.players).map((p) => p.out), [true, true]);
+  assert.equal(B.tick(m, m.q.end + 10, cfg), false, '揭晓时不结束');
+  assert.equal(m.state, 'playing');
+  assert.equal(B.nextAt(m, cfg), m.q.next);
+  next(m);
+  assert.equal(m.state, 'finished');
+  assert.deepEqual(B.ranked(m).map((x) => x.p.name), ['A', 'B'], '同时出局、同分：先进房间的在前');
+  assert.equal(B.snapshot(m, tok('a'), m.endedAt, cfg).totals[0].wins, 1);
 });
