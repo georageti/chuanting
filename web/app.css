@@ -538,21 +538,100 @@ input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent);
 .bt-row--race .ch-row__name { flex: 0 1 auto; max-width: 55%; }
 .bt-row__bar { flex: 1 1 auto; min-width: 24px; }
 .race { display: none; }
-body.is-battle .race { display: block; margin: calc(-1 * var(--s-3)) 0 var(--s-4); }
-.race__list { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-4); }
-.race__p { display: flex; align-items: center; gap: var(--s-2); min-width: 0; flex: 1 1 9em; max-width: 16em; font-size: var(--t-label); }
-.race__p.is-off { opacity: .45; }
-.race__n { max-width: 6em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
-.race__p.is-me .race__n { color: var(--accent-text); font-weight: 600; }
+body.is-battle .race { display: block; position: relative; margin: calc(-1 * var(--s-3)) 0 var(--s-4); }
 .race__bar { flex: 1; height: 4px; border-radius: 2px; background: var(--fill-3); overflow: hidden; }
 .race__bar i { display: block; height: 100%; background: var(--muted); transition: width 400ms var(--ease); }
-.race__p.is-me .race__bar i, .bt-row.is-me .race__bar i { background: var(--accent); }
-.race__p.is-done .race__bar i { background: var(--accent-text); }
-.race__c { min-width: 2em; text-align: right; color: var(--muted); }
+.bt-row.is-me .race__bar i { background: var(--accent); }
 .race__note { margin: var(--s-2) 0 0; font-size: var(--t-small); color: var(--accent-text); }
+/* 积分条（第 2 期）：一人一格，宽屏三四列、手机两列；按积分排，换位时 battle.js 用 FLIP 滑过去 */
+.race__list { display: grid; grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); gap: 6px var(--s-2); }
+.sb__p { position: relative; display: flex; align-items: center; gap: 6px; min-width: 0; height: 32px; padding: 0 var(--s-2) 0 10px;
+  border-radius: var(--r-sm); background: color-mix(in oklab, var(--pc) 7%, var(--card)); font-size: var(--t-label); overflow: hidden;
+  transition: transform 420ms var(--ease), opacity .2s; }
+.sb__p.is-me { background: color-mix(in oklab, var(--pc) 16%, var(--card)); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--pc) 45%, transparent); }
+.sb__p.is-off { opacity: .45; }
+.sb__dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--pc); }
+.sb__n { flex: 0 1 auto; min-width: 2em; max-width: 6em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
+.sb__p.is-me .sb__n { font-weight: 600; }
+.sb__s { margin-left: auto; min-width: 2ch; text-align: right; font: 600 var(--t-body)/1 var(--font-display); color: var(--pc); font-variant-numeric: tabular-nums; }
+.sb__bar { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: color-mix(in oklab, var(--pc) 14%, transparent); }
+.sb__bar i { display: block; height: 100%; background: var(--pc); transition: width 400ms var(--ease); }
+/* 当前这个词的字母格：绿格是打对的，打错时整排闪红；答完了全绿 / 全灰；太长的词画成一条 */
+.sb__cells { flex: 1 1 auto; display: flex; gap: 2px; min-width: 0; max-width: 88px; height: 10px; }
+.sb__cells i { flex: 1 1 0; min-width: 2px; max-width: 9px; border-radius: 2px; background: var(--fill-3); transition: background-color .12s; }
+.sb__cells i.on { background: var(--accent); }
+.sb__cells.is-bad i { background: color-mix(in oklab, var(--bad) 55%, var(--fill-3)); }
+.sb__cells.is-ans-ok i { background: var(--accent); }
+.sb__cells.is-ans-bad i { background: color-mix(in oklab, var(--bad) 30%, var(--fill-3)); }
+.sb__cells.is-long { display: block; height: 6px; border-radius: 3px; background: var(--fill-3); overflow: hidden; }
+.sb__cells.is-long i { display: block; max-width: none; height: 100%; background: var(--accent); }
+.sb__cells.is-text { display: block; height: auto; font-size: 12px; color: var(--muted); white-space: nowrap; }
+/* 加分飘字：从分数旁边往上飘、淡出 */
+.race__fx { position: absolute; inset: 0; pointer-events: none; overflow: visible; }
+.sb__float { position: absolute; transform: translate(-100%, 0); white-space: nowrap; font: 600 var(--t-small)/1 var(--font-display); color: var(--pc);
+  text-shadow: 0 1px 0 var(--card); animation: sb-float 1.2s var(--ease) forwards; }
+@keyframes sb-float { 0% { opacity: 0; transform: translate(-100%, 4px); } 15% { opacity: 1; } 100% { opacity: 0; transform: translate(-100%, -26px); } }
+/* 抢答揭晓：谁最快、各拿了几分 */
+.quiz-res { margin: var(--s-2) 0 0; padding: var(--s-2) var(--s-3); border-radius: var(--r-sm); background: var(--fill); font-size: var(--t-small); }
+.quiz-res__top { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--s-1) var(--s-3); }
+.quiz-res__top b { color: var(--pc); }
+.quiz-res__list { display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-3); margin-top: var(--s-1); color: var(--ink); }
+.quiz-res__list span { display: inline-flex; align-items: center; gap: 5px; }
+.quiz-res__list span.is-bad { color: var(--muted); }
+.quiz-res__list i { width: 6px; height: 6px; border-radius: 50%; background: var(--pc); }
+.quiz-res__list small { color: var(--muted); font-size: 12px; }
+/* 抢答：揭晓完自动进下一个词，不要“下一个”按钮 */
+body.is-quiz #next { display: none; }
+/* 大厅里的玩法说明 */
+.bt-rules { flex-basis: 100%; margin: 0; padding: var(--s-3) var(--s-4); border-radius: var(--r-sm); background: var(--fill); color: var(--ink); }
+.su-mode-tip { margin: calc(-1 * var(--s-2)) 0 var(--s-2); font-size: var(--t-small); line-height: 1.7; }
+/* 结束页：领奖台（第一名在中间最高）、称号、表头、房间总分 */
+.podium { display: flex; justify-content: center; align-items: flex-end; gap: var(--s-2); margin: var(--s-2) 0 var(--s-4); }
+.podium__p { flex: 0 1 120px; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 2px; text-align: center; }
+.podium__n { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--t-small); }
+.podium__n small { color: var(--muted); }
+.podium__s { font: 600 var(--t-h3)/1.1 var(--font-display); color: var(--pc); }
+.podium__step { display: flex; align-items: flex-start; justify-content: center; width: 100%; margin-top: var(--s-1); padding-top: var(--s-2);
+  border-radius: var(--r-sm) var(--r-sm) 0 0; background: color-mix(in oklab, var(--pc) 22%, var(--card));
+  font: 600 var(--t-lead)/1 var(--font-display); color: color-mix(in oklab, var(--pc) 70%, var(--ink)); }
+.podium__p.is-r1 .podium__step { height: 76px; }
+.podium__p.is-r2 .podium__step { height: 52px; }
+.podium__p.is-r3 .podium__step { height: 36px; }
+.podium__p.is-me .podium__n { font-weight: 600; }
+.bt-me { margin: 0; }
+.bt-titles { display: flex; flex-wrap: wrap; gap: var(--s-2); margin-top: var(--s-3); }
+.bt-title { display: inline-flex; align-items: baseline; gap: var(--s-2); padding: 4px 10px; border-radius: 999px; font-size: var(--t-small);
+  background: color-mix(in oklab, var(--pc) 12%, var(--card)); }
+.bt-title b { color: color-mix(in oklab, var(--pc) 75%, var(--ink)); font-weight: 600; }
+.bt-row__dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--pc); }
+.bt-row__score { min-width: 2.5em; text-align: right; font: 600 var(--t-body)/1 var(--font-display); font-variant-numeric: tabular-nums; }
+.bt-row__avg { min-width: 3.5em; text-align: right; font-size: var(--t-small); }
+.bt-row__best { min-width: 2.5em; text-align: right; font-size: var(--t-small); }
+.bt-head { min-height: 0; padding-block: 0 var(--s-1); font-size: 12px; color: var(--muted); background: none !important; }
+.bt-head > span, .bt-head .ch-row__rank { font: inherit; color: inherit; }
+.bt-head .bt-row__score { font: inherit; }
+.ch-row.bt-head::after { content: ''; width: 1em; }
+.bt-totals { margin-top: var(--s-4); padding: var(--s-5) var(--s-6); }
+.bt-totals__list { display: grid; gap: var(--s-2); margin: var(--s-3) 0 0; padding: 0; list-style: none; }
+.bt-totals__list li { display: flex; align-items: center; gap: var(--s-3); min-width: 0; padding: 6px var(--s-2); border-radius: var(--r-sm); }
+.bt-totals__list li.is-me { background: var(--tint); }
+.bt-tot__r { width: 1.5em; font: 600 var(--t-body)/1 var(--font-display); color: var(--muted); }
+.bt-tot__dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--pc); }
+.bt-tot__n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bt-totals__list b { min-width: 2.5em; text-align: right; font: 600 var(--t-lead)/1 var(--font-display); color: var(--pc); }
+@media (prefers-reduced-motion: reduce) {
+  .sb__p { transition: none; }
+  .sb__float { animation-duration: .01ms; }
+}
 @media (max-width: 520px) {
   .bt-big { font-size: 88px; }
-  .race__p { flex-basis: 7.5em; }
+  .race__list { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .sb__p { height: 30px; gap: 5px; padding-left: 8px; }
+  .sb__n { max-width: 4.5em; }
+  .sb__cells { max-width: 52px; }
+  .bt-row__avg, .bt-row__best { display: none; }
+  .bt-totals { padding: var(--s-5); }
+  .podium__s { font-size: var(--t-lead); }
 }
 
 /* ---------------------------------------------------------------- 朦胧柔焦

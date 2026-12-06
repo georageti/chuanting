@@ -433,6 +433,7 @@ function typeChar(ch) {
   const r = st.typer.input(ch);
   if (r === 'skip' || r === 'idle') return;
   if (P.battle && !copying) { P.battle.keyTotal++; if (r !== 'wrong') P.battle.keyOk++; }
+  if (P.battle && !copying) battleTyping(r === 'wrong'); // 打字进度给对手看（只有第几个字母、对没对，不带字母；照着答案打的不算）
   $('#ime-tip').hidden = true;
   if (r === 'wrong') {
     // 红字闪 0.3 秒，期间不收键，免得接着打的字母落到重打的位置上；照着打的时候不重打，也就不用停
@@ -587,7 +588,7 @@ async function finish(correct) {
   }
   $('#feedback').innerHTML = word
     ? (correct ? `<span class="ok">拼对了${st.mistakes ? `，错了 ${st.mistakes} 次` : ''}${st.hinted ? '，偷看过' : ''}</span>`
-      : P.battle ? `<span class="bad">${st.skipped ? '跳过了' : '没拼出来'}，这个词不算完成</span>`
+      : P.battle ? `<span class="bad">${st.timeout ? '时间到' : st.skipped ? '跳过了' : '没拼出来'}，这个词不算完成</span>`
       : '<span class="bad">这次没拼出来，明天会再练</span>')
     : correct
       ? `<span class="ok">${c.kind === 'sentence' ? '听写对了' : '拼对了'}${st.mistakes ? `，错了 ${st.mistakes} 次` : ''}</span>`
@@ -604,7 +605,7 @@ async function finish(correct) {
   $('#r-note').textContent = c.source === 'original' ? '原文例句' : c.note;
   $('#reveal').hidden = false;
   $('#give-up-row').hidden = true;
-  $('#keys').innerHTML = word && TOUCH ? '' : '<kbd>↵</kbd> 下一个　<kbd>Esc</kbd> 重听';
+  $('#keys').innerHTML = word && TOUCH ? '' : P.battle?.quiz ? '等揭晓，下一个词会自动开始　<kbd>Esc</kbd> 重听' : '<kbd>↵</kbd> 下一个　<kbd>Esc</kbd> 重听';
   for (const id of ['c-text', 'c-zh', 'c-first']) $('#' + id).hidden = true;
   $('#next').disabled = true;
   $('#known-btn').disabled = true;
@@ -630,6 +631,7 @@ async function finish(correct) {
 }
 
 async function nextCard() {
+  if (P.battle?.quiz) return; // 抢答：揭晓完自动进下一个词（battle.js 的 quizTick）
   if (P.busy || !P.cur?.done || P.cur.saving) return;
   if (!P.cur.saved) return finish(P.cur.correct);
   const token = P.token;

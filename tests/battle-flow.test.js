@@ -14,7 +14,7 @@ test('从链接进对战：填名字进房间、对时、准备；倒计时预�
   assert.equal(h.element('#practice-battle').hidden, false, '带 ?room= 打开，是对战就进对战房间');
   assert.equal(h.element('#practice-setup').hidden, true);
   assert.equal(h.element('#bt-title').textContent, 'Unit 3');
-  assert.match(h.element('#bt-sub').textContent, /老张 开的实时对战 · 3 个词 · 1\/8 人/);
+  assert.match(h.element('#bt-sub').textContent, /老张 开的实时对战 · 竞速 · 3 个词 · 1\/8 人/);
   assert.equal(h.element('#bt-join').hidden, false, '还没进房间：先填名字');
   assert.equal(h.sockets.length, 0);
 
@@ -96,7 +96,7 @@ test('从链接进对战：填名字进房间、对时、准备；倒计时预�
     player({ name: '小王', me: true, rank: 1, idx: 3, done: 2, ms: 9000, acc: 0.9, finished: true }),
     player({ name: '老张', host: true, rank: 2, idx: 1, done: 1, ms: 4000, acc: 1, finished: true, cut: true })],
   me: mine({ idx: 3, finished: true, rank: 1, marks: [{ ok: true }, { ok: false, skipped: true }, { ok: true }] }) }));
-  assert.match(h.element('#bt-mine').innerHTML, /你的名次<\/span><b>1<\/b><span class="muted">\/ 2/);
+  assert.match(h.element('#bt-mine').innerHTML, /你是第 <b>1<\/b> 名（共 2 人）/);
   assert.match(h.element('#bt-board').innerHTML, /1<\/span>.*小王[\s\S]*2<\/span>.*老张.*没拼完/);
   assert.equal(h.element('#bt-board-k').textContent, '名次');
   assert.equal(h.element('#bt-after').hidden, false);
@@ -116,7 +116,7 @@ test('拼完最后一个、服务器马上公布名次（比按“下一个”�
   h.type('banana');
   h.ws().recv(state('finished', { players: [player({ name: '小王', me: true, rank: 1, done: 3, ms: 9000, finished: true })], me: mine({ finished: true, rank: 1, idx: 3 }) }));
   assert.equal(h.P.battle, null);
-  assert.match(h.element('#bt-mine').innerHTML, /你的名次<\/span><b>1<\/b>/);
+  assert.match(h.element('#bt-mine').innerHTML, /你是第 <b>1<\/b> 名/);
   assert.doesNotMatch(h.element('#toast').textContent, /时间到/);
 });
 
@@ -147,7 +147,7 @@ test('比赛中时间到：停下拼写，回到房间看名次；中途退出�
     player({ name: '小王', me: true, rank: 2, finished: true, cut: true })], me: mine({ finished: true, rank: 2 }) }));
   assert.equal(h.P.battle, null);
   assert.equal(h.element('#practice-run').hidden, true);
-  assert.match(h.element('#bt-mine').innerHTML, /你的名次<\/span><b>2<\/b>/);
+  assert.match(h.element('#bt-mine').innerHTML, /你是第 <b>2<\/b> 名/);
   assert.match(h.element('#bt-mine').innerHTML, /按拼到的进度算/);
   assert.match(h.element('#toast').textContent, /时间到/);
 
@@ -263,7 +263,7 @@ test('再来一局：房主看到按钮，点了发 again；局数变了清掉�
   assert.equal(h.element('#bt-after').hidden, false);
   assert.equal(h.element('#bt-again').hidden, false, '房主能再来一局');
   assert.equal(h.element('#bt-add-wrong').className, 'btn btn--secondary', '再来一局是主按钮');
-  assert.match(h.element('#bt-next').textContent, /题目换个顺序/);
+  assert.match(h.element('#bt-next').textContent, /换一批词再比一次/);
   assert.equal(h.element('#bt-hard').hidden, false);
 
   // 结束后断线：照样重连（房主可能马上开下一局）
@@ -377,12 +377,13 @@ test('每局几个词：房主在大厅里能选（5、10、20、30 里比题库
   assert.equal(h.element('#bt-per').hidden, true);
 });
 
-test('每局几个词：题库只有 5 个词以内时不用选', async () => {
+test('每局几个词：题库只有 5 个词以内时不用选（玩法照样能换）', async () => {
   const h = harness({ search: '?room=K7M2QX', info: { joined: true } });
   await h.flush();
   h.ws().open();
   h.ws().recv(state('lobby', { count: 3, pool: 3, players: [player({ name: '小王', me: true, host: true })], me: mine({ host: true }) }));
-  assert.equal(h.element('#bt-per').hidden, true);
+  assert.equal(h.element('#bt-per').hidden, false);
+  assert.equal(h.element('#bt-per-n').hidden, true);
   assert.match(h.element('#bt-sub').textContent, / · 3 个词 · /);
 });
 

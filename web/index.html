@@ -100,8 +100,9 @@
         <div class="progress" role="progressbar" aria-label="进度"><div id="bar"></div></div>
         <span id="count" class="muted mono"></span>
       </div>
-      <!-- 实时对战时显示每个人的进度（battle.js） -->
-      <div class="race" id="race"><div class="race__list" id="race-list"></div><p class="race__note" id="race-note" role="status" hidden></p></div>
+      <!-- 实时对战时的积分条：每个人的积分和打字进度；抢答时下面显示这个词的结果（battle.js） -->
+      <div class="race" id="race"><div class="race__list" id="race-list"></div><div class="race__fx" id="race-fx" aria-hidden="true"></div>
+        <p class="race__note" id="race-note" role="status" hidden></p><div class="quiz-res" id="quiz-res" role="status" hidden></div></div>
       <div class="stage stage--run">
         <div class="ui-panel drill" id="card">
           <div class="drill__meta"><span id="c-kind" class="chip"></span><span id="c-level" class="chip chip--plain"></span><span id="c-new" class="chip chip--accent" hidden>新词</span></div>
@@ -174,6 +175,9 @@
           <label class="su-sel"><span class="sr">从生词本的哪部分出题</span><select id="su-book-pick"></select></label>
           <p class="muted" id="su-book-tip"></p>
         </div>
+        <div class="su-row"><span class="su-k">玩法</span>
+          <div class="seg" id="su-mode" role="group" aria-label="玩法"><button data-mode="race" class="on" aria-pressed="true">竞速</button><button data-mode="quiz" aria-pressed="false">抢答</button></div></div>
+        <p class="muted su-mode-tip" id="su-mode-tip"></p>
         <div class="su-row"><span class="su-k">每局几个词</span>
           <div class="seg" id="su-n" role="group" aria-label="每局几个词"></div>
           <input id="su-n-custom" class="su-n-custom" type="number" min="1" max="100" inputmode="numeric" aria-label="自己填每局几个词（1 到 100）" hidden></div>
@@ -199,16 +203,18 @@
         <div id="bt-join" class="ch-start" hidden>
           <label class="ch-name">你的名字 <input id="bt-name" maxlength="16" placeholder="让朋友认出你" autocomplete="nickname"></label>
           <button class="btn btn--primary" id="bt-join-btn">进房间<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></button>
-          <p class="muted ch-rules">实时对战要大家同时在线：房主点开始后倒计时 3.5 秒，一起听同一组词拼写，看得到彼此的进度。不能偷看，不会的可以跳过（算没拼出来）。第一个人拼完后，其他人还有 60 秒。</p>
+          <p class="muted ch-rules" id="bt-join-rules">实时对战要大家同时在线：房主点开始后倒计时 3.5 秒，一起听词拼写，看得到彼此的进度。不能偷看，不会的可以跳过（算没拼出来）。</p>
         </div>
         <div id="bt-lobby" class="ch-start" hidden>
           <div class="bt-per" id="bt-per" hidden>
+            <span class="bt-per__n"><span>玩法</span><span class="seg" id="bt-mode-seg" role="group" aria-label="玩法"></span></span>
             <label class="su-sel" id="bt-list-box" hidden><span>词库</span><select id="bt-list"></select></label>
-            <span class="bt-per__n"><span>每局几个词</span><span class="seg" id="bt-per-seg" role="group" aria-label="每局几个词"></span></span>
+            <span class="bt-per__n" id="bt-per-n"><span>每局几个词</span><span class="seg" id="bt-per-seg" role="group" aria-label="每局几个词"></span></span>
           </div>
           <button class="btn btn--primary" id="bt-start" hidden>开始对战<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></button>
           <button class="btn btn--primary" id="bt-ready">准备好了</button>
           <p class="muted ch-rules" id="bt-tip"></p>
+          <p class="ch-rules bt-rules" id="bt-rules" hidden></p>
         </div>
         <div id="bt-after" class="btn-row" hidden>
           <button class="btn btn--primary" id="bt-again" hidden>再来一局<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></button>
@@ -221,6 +227,10 @@
         <div class="ch-share__k">大家最常错的词 <span id="bt-hard-sub"></span></div>
         <ol class="ch-hard__list" id="bt-hard-list"></ol>
         <div class="btn-row"><button class="btn btn--secondary" id="bt-hard-add">把这些词加进生词本</button></div>
+      </div>
+      <div class="ui-panel bt-totals" id="bt-totals" hidden>
+        <div class="ch-share__k">房间总分 <span class="muted" id="bt-totals-sub"></span></div>
+        <ol class="bt-totals__list" id="bt-totals-list"></ol>
       </div>
       <div class="ui-panel ch-share" id="bt-share" hidden>
         <div class="ch-share__k">叫朋友来</div>

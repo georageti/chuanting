@@ -1,5 +1,6 @@
 // 川听联机服务（Cloudflare Worker，room.chuanstudio.cn）：实时对战的房间。
-//   POST /api/challenges                 开房间 {kind: "battle", token, name, title, words:[{key, kind, meaning, phonetic}], src?} → {code, …}
+//   POST /api/challenges                 开房间 {kind: "battle", token, name, title, words:[{key, kind, meaning, phonetic}], src?, per?, mode?} → {code, …}
+//                                        mode 是玩法：race 竞速（默认）或 quiz 抢答
 //                                        src 是题目来源：{type: "list", id, name, seed, cursor}（网站自带的词库）或不带（生词本），见 battle.js
 //   GET  /api/challenges/:code?token=…   房间信息：状态、人数、词数、题目来源；带 token 时告诉你是不是已经在房间里
 //   GET  /api/challenges/:code/ws?token=…&name=…   WebSocket，消息格式见 battle.js 和 web/battle.js
@@ -47,7 +48,7 @@ async function createRoom(request, env, h) {
   for (let i = 0; i < 5; i++) {
     const code = C.newCode();
     const stub = env.ROOMS.get(env.ROOMS.idFromName(code), { locationHint: 'apac' });
-    const r = await stub.create({ code, title, creator, words, token, ttl, src, per });
+    const r = await stub.create({ code, title, creator, words, token, ttl, src, per, mode: B.cleanMode(body.mode) });
     if (r.status !== 409) return out(r, h);
   }
   return reply(503, { error: '没能分配房间码，请再试一次' }, h);

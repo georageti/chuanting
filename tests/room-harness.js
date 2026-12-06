@@ -1,5 +1,5 @@
 // 联机对战前端测试共用的假环境：真的执行 typer.js + app.js + room.js + battle.js，只把页面元素、声音、网络和 WebSocket 换成假的。
-// 词库（web/wordlists/）用仓库里真的文件。tests/battle-flow.test.js 和 tests/room-setup.test.js 在用。
+// 词库（web/wordlists/）用仓库里真的文件。tests/battle-flow.test.js、tests/battle-quiz.test.js 和 tests/room-setup.test.js 在用。
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
@@ -57,7 +57,7 @@ function harness({ search = '', info = {}, confirmAnswer = true, items = [], gro
         if (net.createFails > 0) { net.createFails--; throw new TypeError('network down'); }
         const src = body.src?.type === 'list' ? { type: 'list', id: body.src.id, name: body.src.name } : { type: 'book' };
         return json({ ...meta, code: 'BATTLE', title: body.title, players: 0, kind: body.kind, count: body.per || body.words.length,
-          pool: body.words.length, src }, 201);
+          pool: body.words.length, src, mode: body.mode === 'quiz' ? 'quiz' : 'race' }, 201);
       }
       if (p.startsWith('/api/challenges/K7M2QX?token=')) {
         if (net.infoFails > 0) { net.infoFails--; throw new TypeError('network down'); }
@@ -93,7 +93,7 @@ function harness({ search = '', info = {}, confirmAnswer = true, items = [], gro
   });
   vm.runInContext(['typer.js', 'app.js', 'room.js', 'battle.js'].map((f) => fs.readFileSync(path.join(WEB, f), 'utf8')).join('\n')
     + '\nglobalThis.testAPI = { P, BT, BT_NET, SU, WL, WSEL, nextCard, typeChar, giveUp, Audio_, openSetup, createBattle, openRoom, roomId,'
-    + ' listWords, loadWordList, netLogText, battlePing, battleInvite, setSelecting, updateSelBar, setWords: (w) => { WORDS = w; } };', context);
+    + ' listWords, loadWordList, netLogText, battlePing, battleInvite, battleTitles, setSelecting, updateSelBar, setWords: (w) => { WORDS = w; } };', context);
   const app = context.testAPI;
   app.Audio_.playCloze = app.Audio_.say = app.Audio_.stop = () => {};
   app.Audio_.prefetch = (c) => prefetched.push(c.key);

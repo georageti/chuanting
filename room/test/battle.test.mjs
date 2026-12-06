@@ -1,4 +1,5 @@
-// node --test test/battle.test.mjs —— 实时对战的纯逻辑：进房间、房主移交、让出名额、开赛、按顺序计分、宽限期、掉线、排名
+// node --test test/battle.test.mjs —— 实时对战的纯逻辑：进房间、房主移交、让出名额、开赛、按顺序计分、宽限期、掉线、排名；
+// 第 2 期：积分和连对、抢答、玩法切换、房间总分
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as B from '../src/battle.js';
@@ -126,7 +127,7 @@ test('比赛中掉线 60 秒按当时的进度算完；中途退出马上算完�
   assert.equal(m.state, 'finished');
 });
 
-test('排名：先比拼出来的词数，再比用时；状态里不带任何人的令牌；正确率按按键算', () => {
+test('排名：同分先比拼出来的词数，再比用时；状态里不带任何人的令牌；正确率按按键算', () => {
   const m = room(0);
   for (const [c, t] of [['a', 0], ['b', 1], ['c', 2]]) B.join(m, { token: tok(c), name: c, now: t }, cfg);
   B.handle(m, tok('a'), { t: 'start' }, 0, cfg);
@@ -388,4 +389,190 @@ test('开房时选每局几个词：生词本出题按选的抽（夹到 1 到�
   assert.equal(B.perOf(make(500)), 40);
   assert.equal(B.perOf(make(0)), 1);
   assert.equal(B.perOf(make(5, { type: 'list', id: 'ecdict-cet4', name: '四级', seed: 1, cursor: 0 })), 40);
+});
+
+// ---------- 第 2 期：积分、抢答、玩法、房间总分 ----------
+const TEN = cleanWords('one two three four five six seven eight nine ten'.split(' ').map((key) => ({ key })));
+const big = (mode, n = 10) => B.newBattle({ code: 'K7M2QX', title: 'T', creator: '老张', token: tok('a'), words: TEN.slice(0, n), per: n,
+  now: 0, ttl: B.BATTLE_TTL, mode });
+/** 开一局：几个人进来，房主开始，倒计时结束；返回开赛时间 */
+function go(m, people = 'abc') {
+  [...people].forEach((c, k) => B.join(m, { token: tok(c), name: c.toUpperCase(), now: k }, cfg));
+  B.handle(m, tok('a'), { t: 'start' }, 100, cfg);
+  B.tick(m, m.startAt, cfg);
+  return m.startAt;
+}
+
+test('连对加成：第 3 个起 +2、+4、+6……每个最多 +10', () => {
+  assert.deepEqual([1, 2, 3, 4, 5, 6, 7, 8, 20].map(B.comboBonus), [0, 0, 2, 4, 6, 8, 10, 10, 10]);
+});
+
+test('竞速积分：拼对 +10 加连对加成，拼错、跳过断连对；排名先比积分；记每个词的用时、最快一击、平均、最长连对', () => {
+  const m = big('race');
+  const t0 = go(m, 'ab');
+  // a：对 对 对 错 对（10+10+12+0+10 = 42），最长连对 3；b：对 对 对 对（10+10+12+14 = 46）
+  [[true, 1000], [true, 3000], [true, 4000], [false, 6000], [true, 9000]].forEach(([ok, t], i) => B.handle(m, tok('a'), word(i, ok), t0 + t, cfg));
+  [1500, 2500, 5000, 8000].forEach((t, i) => B.handle(m, tok('b'), word(i, true), t0 + t, cfg));
+  const a = m.players[tok('a')], b = m.players[tok('b')];
+  assert.deepEqual(a.marks.map((x) => x.pts), [10, 10, 12, 0, 10]);
+  assert.deepEqual(a.marks.map((x) => x.ms), [1000, 2000, 1000, 2000, 3000]);
+  assert.deepEqual([a.score, a.streak, a.best, a.fastest], [42, 1, 3, 1000]);
+  assert.deepEqual([b.score, b.best], [46, 4]);
+  B.handle(m, tok('b'), word(4, false, { skipped: true }), t0 + 9500, cfg);
+  assert.equal(b.streak, 0, '跳过断连对');
+  assert.equal(b.score, 46);
+  // 同样拼对 4 个，b 的积分高排前面（虽然 b 拼得比 a 晚完）
+  assert.deepEqual(B.ranked(m).map((x) => [x.p.name, x.score, x.done]), [['B', 46, 4], ['A', 42, 4]]);
+  const row = B.snapshot(m, tok('b'), t0 + 10000, cfg).players.find((p) => p.name === 'A');
+  assert.deepEqual([row.score, row.streak, row.best, row.fastest, row.avg], [42, 1, 3, 1000, 1750]);
+  assert.equal(row.qa, undefined, '竞速没有“这个词答了没有”');
+});
+
+test('抢答：倒计时结束开始第 1 个词；全员答完马上结束；按用时排先后 10/7/5/3；揭晓 3 秒后进下一个词', () => {
+  const m = big('quiz', 3);
+  const t0 = go(m, 'abcd');
+  assert.equal(m.state, 'playing');
+  assert.deepEqual(m.q, { i: 0, at: t0, first: null, end: null, next: null });
+  assert.equal(B.nextAt(m, cfg), t0 + cfg.quizMax, '最长 20 秒');
+  // 收到的顺序是 c、a、b、d，但按客户端报的用时排：a 1.2 秒、b 1.5 秒、c 1.8 秒、d 拼错
+  B.handle(m, tok('c'), word(0, true, { ms: 1800 }), t0 + 1900, cfg);
+  assert.equal(m.q.first, t0 + 1900);
+  assert.equal(B.nextAt(m, cfg), t0 + 1900 + cfg.quizAfter, '有人拼对后再等 5 秒');
+  let s = B.snapshot(m, tok('a'), t0 + 1950, cfg);
+  assert.deepEqual(s.players.map((p) => p.qa), [null, null, 'ok', null], '答了没有大家都看得到');
+  assert.equal(s.q.res, null, '分数等揭晓');
+  assert.equal(s.q.deadline, t0 + 1900 + cfg.quizAfter);
+  assert.equal(s.players[2].score, 0);
+  B.handle(m, tok('a'), word(0, true, { ms: 1200 }), t0 + 2000, cfg);
+  B.handle(m, tok('b'), word(0, true, { ms: 1500 }), t0 + 2100, cfg);
+  assert.equal(B.handle(m, tok('d'), word(0, false), t0 + 2200, cfg).changed, true);
+  assert.equal(m.q.end, null, '结束要等 tick（room.js 处理完消息马上 tick）');
+  assert.equal(B.tick(m, t0 + 2200, cfg), true);
+  assert.deepEqual([m.q.end, m.q.next], [t0 + 2200, t0 + 2200 + cfg.reveal]);
+  s = B.snapshot(m, tok('a'), t0 + 2300, cfg);
+  assert.deepEqual(s.q.res.map((r) => [r.name, r.place, r.pts, r.ms]), [['A', 1, 10, 1200], ['B', 2, 7, 1500], ['C', 3, 5, 1800], ['D', null, 0, null]]);
+  assert.deepEqual(s.players.map((p) => p.score), [10, 7, 5, 0]);
+  assert.equal(B.nextAt(m, cfg), t0 + 2200 + cfg.reveal);
+  // 揭晓完进第 2 个词，开始时间就是揭晓结束的时间
+  B.tick(m, t0 + 2200 + cfg.reveal + 50, cfg);
+  assert.deepEqual(m.q, { i: 1, at: t0 + 2200 + cfg.reveal, first: null, end: null, next: null });
+  assert.deepEqual(B.snapshot(m, tok('a'), t0 + 6000, cfg).players.map((p) => p.qa), [null, null, null, null]);
+});
+
+test('抢答：第一个人拼对 5 秒后结束，没答的算超时；没人拼对就等满 20 秒；第 4 名起 +3；最后一个词揭晓完结束', () => {
+  const m = big('quiz', 2);
+  const t0 = go(m, 'abcde');
+  for (const [c, ms] of [['e', 900], ['d', 1000], ['c', 1100], ['b', 1200]]) B.handle(m, tok(c), word(0, true, { ms }), t0 + ms + 100, cfg);
+  B.tick(m, t0 + 1000 + cfg.quizAfter - 1, cfg); // e 在 1 秒时第一个拼对（服务器收到的时间）
+  assert.equal(m.q.end, null, 'a 还没答，等 5 秒');
+  B.tick(m, t0 + 1100 + cfg.quizAfter + 300, cfg); // alarm 晚到了一点：结束时间仍按 5 秒那一刻算
+  assert.equal(m.q.end, t0 + 1000 + cfg.quizAfter);
+  assert.deepEqual(m.players[tok('a')].marks[0], { ok: false, skipped: false, timeout: true, mistakes: 0, bonus: 0, pts: 0 });
+  assert.equal(m.players[tok('a')].idx, 1);
+  assert.deepEqual('edcb'.split('').map((c) => m.players[tok(c)].score), [10, 7, 5, 3]);
+  // 第 2 个词：没人拼对，等满 20 秒
+  const t1 = m.q.next;
+  B.tick(m, t1, cfg);
+  B.handle(m, tok('b'), word(1, false, { ms: 3000 }), t1 + 3000, cfg);
+  assert.equal(B.nextAt(m, cfg), t1 + cfg.quizMax, '拼错不算“有人拼对”');
+  B.tick(m, t1 + cfg.quizMax, cfg);
+  assert.equal(m.q.end, t1 + cfg.quizMax);
+  assert.equal(m.state, 'playing', '最后一个词还在揭晓');
+  B.tick(m, m.q.next, cfg);
+  assert.equal(m.state, 'finished');
+  assert.ok(Object.values(m.players).every((p) => p.finished && !p.cut), '抢答没有“没拼完”');
+  // 同分（各拿一次）比拼对的词一共用了多久
+  assert.deepEqual(B.ranked(m).map((x) => [x.p.name, x.score, x.ms]), [['E', 10, 900], ['D', 7, 1000], ['C', 5, 1100], ['B', 3, 1200], ['A', 0, null]]);
+});
+
+test('抢答：报的用时不能比服务器收到的早 2.5 秒以上、也不能更晚；旧词、重发、词结束后才到的不算', () => {
+  const m = big('quiz', 3);
+  const t0 = go(m, 'abc');
+  B.handle(m, tok('a'), word(0, true, { ms: 10 }), t0 + 4000, cfg);     // 说自己 0.01 秒拼完，其实 4 秒才收到：按 1.5 秒算
+  B.handle(m, tok('b'), word(0, true, { ms: 99999 }), t0 + 2000, cfg);  // 比收到的时间还晚：按收到的 2 秒算
+  B.handle(m, tok('c'), word(0, true), t0 + 3000, cfg);                 // 没报：按收到的 3 秒算
+  assert.deepEqual('abc'.split('').map((c) => m.players[tok(c)].marks[0].ms), [1500, 2000, 3000]);
+  assert.deepEqual(B.handle(m, tok('a'), word(0, false), t0 + 3100, cfg), { ack: true }, '重发的不改');
+  assert.equal(m.players[tok('a')].marks[0].ok, true);
+  B.tick(m, t0 + 3100, cfg);
+  assert.ok(m.q.end != null);
+  assert.deepEqual(B.handle(m, tok('a'), word(1, true), t0 + 3200, cfg), { ack: true }, '还在揭晓，下一个词没开始');
+  assert.deepEqual(B.handle(m, tok('a'), word(3, true), t0 + 3200, cfg), { ack: true }, '跳号的不算');
+  B.tick(m, m.q.next, cfg);
+  B.tick(m, m.q.at + cfg.quizMax, cfg);
+  assert.deepEqual(B.handle(m, tok('b'), word(1, true), m.q.at + cfg.quizMax + 100, cfg), { ack: true }, '时间到了才送到');
+  assert.equal(m.players[tok('b')].marks[1].timeout, true);
+  assert.deepEqual(B.handle(m, tok('b'), word(1, true, { round: 9 }), m.q.next + 10, cfg), { ack: true }, '别的局的');
+});
+
+test('抢答：时钟快的手机提前一点点开始也认；大家都掉线时不提前结束，等到点；中途退出的人不再记超时', () => {
+  const m = big('quiz', 3);
+  ['a', 'b'].forEach((c, k) => B.join(m, { token: tok(c), name: c, now: k }, cfg));
+  B.handle(m, tok('a'), { t: 'start' }, 100, cfg);
+  // 倒计时最后 1 秒里报上来的第 1 个词
+  assert.equal(B.handle(m, tok('a'), word(0, true, { ms: 300 }), m.startAt - 500, cfg).changed, true);
+  assert.equal(m.state, 'playing');
+  assert.equal(m.players[tok('a')].marks[0].ms, 0, '不能比开始时间还早');
+  B.handle(m, tok('b'), { t: 'quit' }, m.startAt + 100, cfg);
+  B.tick(m, m.startAt + 100, cfg);
+  assert.ok(m.q.end != null, 'b 退出了，a 答完就结束');
+  assert.equal(m.players[tok('b')].marks[0], undefined, '退出的人不记超时');
+  // 揭晓最后 1 秒里报上来的下一个词
+  const next = m.q.next;
+  assert.equal(B.handle(m, tok('a'), word(1, true), next - 800, cfg).changed, true);
+  assert.deepEqual([m.q.i, m.q.at], [1, next]);
+  B.tick(m, next - 800, cfg);
+  // 第 3 个词：a 掉线了，没人答，不提前结束，等满 20 秒
+  B.tick(m, m.q.next, cfg);
+  B.setOffline(m, tok('a'), m.q.at + 100);
+  B.tick(m, m.q.at + 200, cfg);
+  assert.equal(m.q.end, null);
+  B.tick(m, m.q.at + cfg.quizMax, cfg);
+  assert.equal(m.q.end, m.q.at + cfg.quizMax);
+});
+
+test('玩法：开房时定（不认识的当竞速）；房主在大厅里改，别人不能改；没变不存；状态和查询里都有', () => {
+  assert.equal(big('???').mode, 'race');
+  assert.equal(big(undefined).mode, 'race');
+  const m = big('quiz');
+  B.join(m, { token: tok('a'), name: 'A', now: 0 }, cfg);
+  B.join(m, { token: tok('b'), name: 'B', now: 1 }, cfg);
+  assert.equal(B.summary(m).mode, 'quiz');
+  assert.equal(B.handle(m, tok('b'), { t: 'mode', mode: 'race' }, 2, cfg).error, '只有房主能换玩法');
+  assert.deepEqual(B.handle(m, tok('a'), { t: 'mode', mode: 'quiz' }, 3, cfg), {});
+  assert.equal(B.handle(m, tok('a'), { t: 'mode', mode: 'race' }, 4, cfg).changed, true);
+  assert.equal(B.snapshot(m, tok('b'), 5, cfg).mode, 'race');
+  assert.equal(B.snapshot(m, tok('b'), 5, cfg).q, null);
+  B.handle(m, tok('a'), { t: 'start' }, 6, cfg);
+  assert.deepEqual(B.handle(m, tok('a'), { t: 'mode', mode: 'quiz' }, 7, cfg), {}, '开始后不能改');
+  const old = { ...m, mode: undefined }; // 这个版本之前开的房间没有 mode
+  assert.equal(B.summary(old).mode, 'race');
+});
+
+test('房间总分：每局结束把积分加上去，再来一局不清零（积分、连对清零）；第一名记一次赢；走了的人也留在总分里', () => {
+  const m = big('race', 2);
+  let t0 = go(m, 'ab');
+  B.handle(m, tok('a'), word(0, true), t0 + 1000, cfg);
+  B.handle(m, tok('a'), word(1, true), t0 + 2000, cfg);
+  B.handle(m, tok('b'), word(0, true), t0 + 1500, cfg);
+  B.handle(m, tok('b'), word(1, false), t0 + 2500, cfg);
+  B.tick(m, t0 + 2500, cfg); // room.js 处理完消息都会 tick：全员拼完就结束
+  assert.equal(m.state, 'finished');
+  let s = B.snapshot(m, tok('b'), t0 + 3000, cfg);
+  assert.deepEqual(s.totals.map((t) => [t.name, t.score, t.rounds, t.wins, t.me]), [['A', 20, 1, 1, false], ['B', 10, 1, 0, true]]);
+  B.handle(m, tok('a'), { t: 'again' }, t0 + 4000, cfg);
+  assert.deepEqual([m.players[tok('a')].score, m.players[tok('a')].best, m.players[tok('a')].streak], [0, 0, 0]);
+  assert.equal(B.snapshot(m, tok('a'), t0 + 4000, cfg).totals[0].score, 20, '大厅里也看得到');
+  // 第 2 局：b 拼对两个，a 退出房间前一个没拼
+  B.handle(m, tok('a'), { t: 'start' }, t0 + 5000, cfg);
+  B.tick(m, m.startAt, cfg);
+  t0 = m.startAt;
+  B.handle(m, tok('a'), { t: 'quit' }, t0 + 100, cfg);
+  B.handle(m, tok('b'), word(0, true), t0 + 1000, cfg);
+  B.handle(m, tok('b'), word(1, true), t0 + 2000, cfg);
+  B.tick(m, t0 + 2000, cfg);
+  assert.equal(m.state, 'finished');
+  s = B.snapshot(m, tok('a'), t0 + 3000, cfg);
+  assert.deepEqual(s.totals.map((t) => [t.name, t.score, t.rounds, t.wins]), [['B', 30, 2, 1], ['A', 20, 2, 1]]);
+  assert.ok(!JSON.stringify(s.totals).includes(tok('a')), '总分里不带令牌');
 });

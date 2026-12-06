@@ -10,9 +10,32 @@
 // 题目：词库对战由房主的浏览器从词库里按种子抽好发给服务器（room.js 的 listQuestion）；房主在大厅里能换词库、改词数，
 // 再来一局时服务器标记 stale，房主这边自动接着抽下一组发过去。生词本出题时服务器存着题库，每局自己抽。
 // 拼写用 app.js 的纯单词界面：P.battle 不为空时不能偷看，“不会”变成“跳过”，不写复习记录（app.js 调这里的 battleRecord 等）。
+// 第 2 期（对战升级方案第三节第 3、4 条）：
+// - 玩法 st.mode：race 竞速（上面说的）或 quiz 抢答。抢答一个词一个词来：服务器的 st.q 说现在是第几个词（q.i）、什么时候开始（q.at）、
+//   结束了没有（q.end）、下一个词什么时候开始（q.next）。这边到点自己换词（不等服务器广播）；词结束了还没拼完就算超时（不用报，服务器记）。
+//   拼完报上去时带上“这个词用了几毫秒”（ms）。“下一个”按钮和回车不用了，揭晓 3 秒后自动进下一个词。
+// - 实时打字进度：每打一个字母把“第几个词、打对了几个字母、这个词几个字母、刚才那一下错没错”发给服务器（{t: 'typing'}，不带字母），
+//   最多 1 秒 4 条、没变不发；服务器转给别人。别人的显示在积分条每一行的小格子里（绿格打对，错了闪红）。
+// - 积分条（#race-list）：每人一种颜色，按积分排，名次变了平滑换位；加分时飘出“+12 连对 ×3”。
+// - 结束页：领奖台（前三名）、每人一行（积分、拼对、平均每个词几秒、正确率、最长连对）、称号（最快一击、最稳、连对王）、
+//   再来一局后的房间总分。
 'use strict';
 
 const BT = {};
+const BT_MODES = [['race', '竞速'], ['quiz', '抢答']];
+const BT_MODE_NAME = Object.fromEntries(BT_MODES);
+const BT_RULES = {
+  race: '竞速：大家拼同一组词，各拼各的。拼对一个 +10，连续拼对第 3 个起每个再加 2、4、6……（最多 +10），拼错、跳过就断。第一个人拼完后，其他人还有 60 秒。积分高的赢，同分比用时。',
+  quiz: '抢答：一个词一个词来，大家同时听同一个词，比谁先拼对。第 1 个拼对 +10，第 2 个 +7，第 3 个 +5，其余拼对的 +3；连对另有加成。有人拼对后再等 5 秒（每个词最长 20 秒）揭晓答案，然后进下一个词。',
+};
+// 每人一种颜色（按进房间的先后分），积分条、领奖台、总分榜都用这个颜色
+const BT_COLORS = ['#2f8f5b', '#3a6fd8', '#e07a2e', '#c2448f', '#1a9aa0', '#a07d10', '#7b52c9', '#d1453b'];
+function battleColor(id) {
+  if (!BT.colors.has(id)) BT.colors.set(id, BT_COLORS[BT.colors.size % BT_COLORS.length]);
+  return BT.colors.get(id);
+}
+const secs = (ms) => (ms == null ? '—' : `${(ms / 1000).toFixed(1)} 秒`);
+const pct = (x) => `${Math.round((x || 0) * 100)}%`;
 
 // ---------- 网络记录（国内真机实测用）：连上、断开、重连、对时、心跳、成绩确认的耗时 ----------
 // 只记在这一页里（刷新就没了），不上传；对战页最下面“网络记录”能看、能复制，用来按实测结果调心跳参数。
@@ -68,6 +91,7 @@ function battleReset() {
     tries: 0, opened: false, lastMsgAt: 0, pingTimer: 0, retryTimer: 0, ticker: 0,
     fatal: null, canRetry: false, notice: '', running: false, done: false, marks: null, wrong: null, added: false, prefetched: false,
     closing: false, open: new Set(), hardAdded: false, round: null, wordsRound: null, countTimer: 0, refilled: null, repooling: false,
+    typing: new Map(), typingOut: null, typingKey: '', typingAt: 0, typingTimer: 0, scores: new Map(), colors: new Map(),
   });
 }
 battleReset();
@@ -78,7 +102,7 @@ const battleUrl = () => `${ROOM_BASE.replace(/^http/, 'ws')}/api/challenges/${BT
 function showBattleView() {
   for (const id of ['practice-home', 'practice-run', 'practice-done', 'practice-setup']) $('#' + id).hidden = true;
   $('#practice-battle').hidden = false;
-  document.body.classList.remove('is-focus', 'is-word', 'is-battle');
+  document.body.classList.remove('is-focus', 'is-word', 'is-battle', 'is-quiz');
   if (!$('#practice').classList.contains('active')) showTab('practice');
   history.replaceState(null, '', `${location.pathname}?room=${BT.code}#practice`);
 }
@@ -229,6 +253,12 @@ function battleMessage(raw) {
   } else if (m.t === 'words') {
     BT.words = m.words;
     BT.wordsRound = m.round || null;
+  } else if (m.t === 'typing') {
+    // 别人的打字进度：只记最新的一条；别的局的不要
+    if (m.round != null && BT.round != null && m.round !== BT.round) return;
+    BT.typing.set(m.id, { i: m.i, n: m.n, len: m.len, bad: !!m.bad, at: Date.now() });
+    battleCells(m.id);
+    if (m.bad) setTimeout(() => battleCells(m.id), 450); // 红色闪一下就恢复
   } else if (m.t === 'error') {
     btLog(`服务器说：${m.error}`);
     if (m.fatal) { Object.assign(BT, { fatal: m.error, canRetry: false }); renderBattle(); } else toast(m.error, 4000);
@@ -244,6 +274,14 @@ function battleState(st) {
   BT.round = round;
   if (!BT.synced) BT.skew = st.now - Date.now(); // 还没对上时钟时，先用状态里的服务器时间粗估
   BT.st = st;
+  // 颜色按进房间的先后分（结束后服务器按名次排，那时颜色早就分好了）；积分涨了的人等下飘个“+N”
+  const gains = [];
+  for (const p of st.players) {
+    battleColor(p.id);
+    const before = BT.scores.get(p.id), now = p.score || 0;
+    if (before != null && now > before) gains.push({ id: p.id, pts: now - before, streak: p.streak || 0 });
+    BT.scores.set(p.id, now);
+  }
   if (st.state !== prev?.state || round !== (prev?.round || 1)) btLog(`状态：${BT_STATE_NAME[prev?.state] || '—'} → ${BT_STATE_NAME[st.state] || st.state}${round > 1 ? `（第 ${round} 局）` : ''}`);
   if (st.me) {
     const now = Date.now();
@@ -262,11 +300,11 @@ function battleState(st) {
     BT.prefetched = true; // 倒计时的 3.5 秒里先把前 3 个词的读音下载好
     wordCards(BT.words).slice(0, 3).forEach((c) => Audio_.prefetch(c));
   }
-  // 自己拼完最后一个、大家都拼完了，服务器马上公布名次（可能比自己按“下一个”还快）：这不算“时间到”
-  if (st.state === 'finished' && BT.running) { battleRunEnd(P.battle?.marks.length >= BT.words.length ? 'done' : 'ended'); return; }
+  // 自己拼完最后一个、大家都拼完了，服务器马上公布名次（可能比自己按“下一个”还快）：这不算“时间到”。抢答本来就是服务器喊停
+  if (st.state === 'finished' && BT.running) { battleRunEnd(P.battle?.quiz || P.battle?.marks.length >= BT.words.length ? 'done' : 'ended'); return; }
   battleRefill(st);
   battleTick();
-  if (BT.running) renderRace(); else renderBattle();
+  if (BT.running) { renderRace(); gains.forEach(battleFloat); } else renderBattle();
 }
 
 /** 房主开了下一局：清掉上一局留在本地的进度、错词和题目（题目开赛时重新发；已经收到这一局的就留着） */
@@ -274,7 +312,7 @@ function battleNewRound(st) {
   const round = st.round || 1;
   if (BT.running) battleRunEnd('closed');
   Object.assign(BT, { done: false, quit: false, outbox: [], marks: null, wrong: null, added: false, hardAdded: false,
-    open: new Set(), prefetched: false });
+    open: new Set(), prefetched: false, typing: new Map(), typingKey: '', scores: new Map() });
   if (BT.wordsRound !== round) BT.words = null;
   if (st.state === 'lobby') toast(`开始第 ${round} 局：大家回到大厅了，题目会换个顺序`, 5000);
 }
@@ -290,6 +328,7 @@ function battleTick() {
     const big = $('#bt-big');
     if (big && st.state === 'countdown') big.textContent = String(Math.max(1, Math.min(3, Math.ceil((st.startAt - now) / 1000)))); // 3.5 秒从 3 数起
   }
+  if (P.battle?.quiz) { quizTick(); return; }
   if (st.graceEndAt && st.state !== 'finished') {
     const s = Math.max(0, Math.ceil((st.graceEndAt - now) / 1000));
     if (BT.running && !BT.notice) $('#race-note').textContent = `有人拼完了，还剩 ${s} 秒`;
@@ -304,14 +343,16 @@ function beginBattleRun() {
   if (!me || !BT.words || BT.running) return;
   if (me.finished || me.idx >= BT.words.length) { BT.done = true; renderBattle(); return; }
   const cards = wordCards(BT.words);
+  // 竞速从自己拼到的地方接着拼；抢答拼大家正在拼的那个词
+  const quiz = st.mode === 'quiz', cur = quiz ? quizNow(st) : { i: me.idx, at: null };
   P.token++;
   Object.assign(P, {
-    cards, i: me.idx, cur: null, keys: cards.map((c) => c.key), offset: cards.length, total: cards.length,
-    results: cards.slice(0, me.idx).map((c, i) => ({ key: c.key, correct: !!me.marks[i]?.ok, grade: me.marks[i]?.ok ? 3 : 1, due: null })),
+    cards, i: cur.i, cur: null, keys: cards.map((c) => c.key), offset: cards.length, total: cards.length,
+    results: cards.slice(0, cur.i).map((c, i) => ({ key: c.key, correct: !!me.marks[i]?.ok, grade: me.marks[i]?.ok ? 3 : 1, due: null })),
     skipped: [], mode: 'cloze', drill: 'word', busy: false,
     // 刷新页面接着拼时，标记和按键数从服务器拿回来
     battle: { code: BT.code, round: BT.round, words: BT.words, startedAt: st.startAt, skew: BT.skew, marks: me.marks.slice(),
-      keyOk: me.keys?.ok || 0, keyTotal: me.keys?.total || 0 },
+      keyOk: me.keys?.ok || 0, keyTotal: me.keys?.total || 0, quiz, wordAt: cur.at },
   });
   BT.running = true;
   const late = Math.round(serverNow() - st.startAt);
@@ -320,23 +361,30 @@ function beginBattleRun() {
   for (const id of ['practice-battle', 'practice-home', 'practice-done', 'practice-setup']) $('#' + id).hidden = true;
   $('#practice-run').hidden = false;
   document.body.classList.add('is-focus', 'is-word', 'is-battle');
+  document.body.classList.toggle('is-quiz', quiz);
   renderRace();
   showCard();
+  if (quiz && me.marks[P.i]) quizAnswered(me.marks[P.i]);
   clearInterval(BT.countTimer);
   BT.countTimer = setInterval(() => { if (P.battle && !$('#practice-run').hidden) $('#count').textContent = battleCount(); }, 200);
 }
 
-/** 进度和计时（按服务器的开赛时间算，刷新页面接着拼时也接着计） */
+/** 进度和计时（按服务器的开赛时间算，刷新页面接着拼时也接着计）。抢答显示这个词还剩几秒 */
 function battleCount() {
   const b = P.battle;
+  if (b.quiz) {
+    const left = quizLeft();
+    return `${Math.min(P.i + 1, P.total)} / ${P.total}${left == null ? '' : ` · 还剩 ${left} 秒`}`;
+  }
   return `${Math.min(P.i + 1, P.total)} / ${P.total} · ${clock(Date.now() + b.skew - b.startedAt)}`;
 }
 
-/** app.js 的 finish() 在对战里调这个代替写复习记录：记下这个词拼得怎样，马上报给服务器 */
+/** app.js 的 finish() 在对战里调这个代替写复习记录：记下这个词拼得怎样，马上报给服务器（抢答超时的不用报，服务器自己记） */
 function battleRecord(st, correct) {
   const mark = { ok: correct, skipped: !!st.skipped, mistakes: st.mistakes || 0 };
+  if (st.timeout) mark.timeout = true;
   P.battle.marks[P.i] = mark;
-  battleWord(P.i, mark);
+  if (st.timeout || st.already) renderRace(); else battleWord(P.i, mark);
   return { grade: correct ? 3 : 1, state: { due: null } };
 }
 
@@ -345,10 +393,116 @@ function battleWord(i, mark) {
   const ch = P.battle;
   // 带上局数：断线时没送到、下一局才补发的旧成绩，服务器不会算进新的一局
   const msg = { t: 'word', i, round: ch.round, ok: mark.ok, skipped: mark.skipped, mistakes: mark.mistakes, keys: { ok: ch.keyOk, total: ch.keyTotal } };
+  if (ch.quiz) msg.ms = Math.max(0, Math.round(serverNow() - ch.wordAt)); // 抢答：这个词从开始到拼完用了多久
   BT.outbox = BT.outbox.filter((m) => m.i !== i).concat(msg);
   if (!BT_NET.sent.has(i)) BT_NET.sent.set(i, Date.now());
   battleSend(msg);
   renderRace();
+}
+
+// ---------- 实时打字进度 ----------
+/** app.js 的 typeChar() 每收一个字母调一次：记下最新的进度，最多 250 毫秒发一条，没变不发 */
+function battleTyping(bad) {
+  const st = P.cur, b = P.battle;
+  if (!b || !st?.typer) return;
+  BT.typingOut = { t: 'typing', round: b.round, i: P.i, n: st.typer.pos, len: st.typer.length, bad: !!bad };
+  battleCells(BT.st?.me?.id);
+  flushTyping();
+}
+
+function flushTyping(force) {
+  const msg = BT.typingOut;
+  if (!msg) return;
+  const key = `${msg.i}:${msg.n}:${msg.bad}`;
+  if (key === BT.typingKey) { BT.typingOut = null; return; }
+  const wait = BT.typingAt + 250 - Date.now();
+  if (!force && wait > 0) {
+    if (!BT.typingTimer) BT.typingTimer = setTimeout(() => { BT.typingTimer = 0; flushTyping(true); }, wait);
+    return;
+  }
+  BT.typingOut = null;
+  if (battleSend(msg)) Object.assign(BT, { typingKey: key, typingAt: Date.now() }); // 没连上就算了，打字进度不补发
+}
+
+// ---------- 抢答 ----------
+/** 现在该拼第几个词、这个词什么时候开始的。揭晓完了服务器还没广播，就自己按 q.next 进下一个词 */
+function quizNow(st) {
+  const q = st.q;
+  if (!q) return { i: 0, at: st.startAt };
+  if (q.end != null && q.next != null && serverNow() >= q.next && q.i + 1 < st.count) return { i: q.i + 1, at: q.next };
+  return { i: q.i, at: q.at };
+}
+
+/** 这个词还剩几秒（服务器说的最晚结束时间）；已经结束了、还没收到这个词的状态时不显示 */
+function quizLeft() {
+  const q = BT.st?.q;
+  if (!q || q.i !== P.i || q.end != null || q.deadline == null) return null;
+  return Math.max(0, Math.ceil((q.deadline - serverNow()) / 1000));
+}
+
+/** 每 200 毫秒和收到状态时：到点换词；这个词结束了自己还没拼完，算超时 */
+function quizTick() {
+  const st = BT.st;
+  if (!BT.running || !P.battle?.quiz || !st) return;
+  const cur = quizNow(st);
+  if (cur.i > P.i) {
+    if (P.cur && !P.cur.done) quizTimeout();
+    P.i = cur.i;
+    P.battle.wordAt = cur.at;
+    showCard();
+    if (st.me?.marks?.[P.i]) quizAnswered(st.me.marks[P.i]);
+    renderRace();
+  } else if (st.q?.end != null && st.q.i === P.i && P.cur && !P.cur.done) {
+    quizTimeout();
+    renderRace();
+  }
+  quizNote();
+}
+
+/** 时间到了还没拼完：亮出答案，不用报（服务器已经记成超时） */
+function quizTimeout() {
+  const st = P.cur;
+  if (!st || st.done) return;
+  st.timeout = true;
+  if (st.typer && !st.typer.revealed) st.typer.reveal();
+  finish(false);
+}
+
+/** 刷新页面回来，这个词已经答过了：直接显示答过的样子，不再报 */
+function quizAnswered(mark) {
+  const st = P.cur;
+  if (!st || st.done) return;
+  st.already = true;
+  if (st.typer && !st.typer.revealed) st.typer.reveal();
+  finish(!!mark.ok);
+}
+
+/** 积分条下面那行字：这个词还剩几秒、有人拼对了；揭晓时谁最快、各拿了几分 */
+function quizNote() {
+  const st = BT.st, note = $('#race-note'), res = $('#quiz-res');
+  if (!st || !P.battle?.quiz) return;
+  const q = st.q, showing = q && q.i === P.i && q.end != null && q.res;
+  res.hidden = !showing;
+  if (showing) {
+    const fast = q.res.find((r) => r.ok);
+    const last = q.i + 1 >= st.count;
+    res.innerHTML = `<div class="quiz-res__top"><span>${fast ? `最快：<b style="--pc:${battleColor(fast.id)}">${esc(nameOf(fast))}</b> <span class="mono">${secs(fast.ms)}</span>` : '这个词没人拼对'}</span>`
+      + `<span class="muted">${last ? '最后一个词，马上出名次' : '下一个词马上开始'}</span></div>`
+      + `<div class="quiz-res__list">${q.res.map((r) => `<span class="${r.ok ? '' : 'is-bad'}" style="--pc:${battleColor(r.id)}"><i></i>${esc(nameOf(r))} `
+        + `${r.ok ? `+${r.pts}${r.bonus ? `<small>（连对 +${r.bonus}）</small>` : ''}` : r.timeout ? '超时' : r.skipped ? '跳过' : '没拼对'}</span>`).join('')}</div>`;
+  }
+  if (BT.notice) return;
+  const left = quizLeft();
+  note.hidden = left == null;
+  if (left != null) {
+    const okNames = st.players.filter((p) => p.qa === 'ok').map(nameOf);
+    note.textContent = okNames.length ? `${okNames.slice(0, 3).join('、')}${okNames.length > 3 ? ` 等 ${okNames.length} 人` : ''}拼对了，还剩 ${left} 秒` : `还剩 ${left} 秒`;
+  }
+}
+
+/** 名字：自己显示“我” */
+function nameOf(p) {
+  return p.me || p.id === BT.st?.me?.id ? '我' : p.name;
 }
 
 function battleQuit() {
@@ -362,6 +516,8 @@ function battleQuit() {
 function battleRunEnd(reason) {
   if (P.battle) BT.marks = P.battle.marks; // 最后几个可能还没被服务器确认，等人的页面先用本地的
   clearInterval(BT.countTimer);
+  clearTimeout(BT.typingTimer);
+  Object.assign(BT, { typingTimer: 0, typingOut: null });
   Audio_.stop();
   TypeInput.blur();
   BT.running = false;
@@ -375,19 +531,114 @@ function battleRunEnd(reason) {
 }
 
 // ---------- 画面 ----------
+// 比赛中的积分条：一人一行，按积分排（同分按拼到第几个，再按进房间先后）。每行：颜色点、名字、当前这个词的字母格、积分；
+// 竞速在底下画一条细进度条（拼到第几个词）。名次变了用 FLIP 平滑换位；打字进度来了只换那一行的字母格，不重画整个积分条。
 function renderRace() {
   const st = BT.st;
   if (!st || !BT.running) return;
-  $('#race-list').innerHTML = st.players.map((p) => {
-    const idx = p.me ? Math.max(p.idx, P.battle?.marks.length || 0) : p.idx; // 自己的进度用本地的，不等服务器
+  const box = $('#race-list');
+  const before = flipFirst(box);
+  const reach = (p) => (p.me ? Math.max(p.idx, P.battle?.marks.length || 0) : p.idx); // 自己的进度用本地的，不等服务器
+  const rows = st.players.map((p, k) => ({ p, k })).sort((a, b) => (b.p.score || 0) - (a.p.score || 0) || reach(b.p) - reach(a.p) || a.k - b.k);
+  box.innerHTML = rows.map(({ p }) => {
+    const idx = reach(p);
     const cls = `${p.me ? ' is-me' : ''}${p.finished ? ' is-done' : ''}${p.online ? '' : ' is-off'}`;
-    return `<div class="race__p${cls}"><span class="race__n">${p.me ? '我' : esc(p.name)}</span>`
-      + `<span class="race__bar" aria-hidden="true"><i style="width:${Math.min(100, (idx / st.count) * 100)}%"></i></span>`
-      + `<span class="race__c mono">${p.left ? '退出' : idx}</span></div>`;
+    const bar = st.mode === 'quiz' ? '' : `<span class="sb__bar" aria-hidden="true"><i style="width:${Math.min(100, (idx / st.count) * 100)}%"></i></span>`;
+    return `<div class="sb__p${cls}" data-id="${esc(p.id)}" style="--pc:${battleColor(p.id)}" aria-label="${esc(nameOf(p))} ${p.score || 0} 分">`
+      + `<span class="sb__dot" aria-hidden="true"></span><span class="sb__n">${esc(nameOf(p))}</span>${cellsHtml(p, st)}`
+      + `<b class="sb__s mono">${p.score || 0}</b>${bar}</div>`;
   }).join('');
-  $('#race-note').hidden = !BT.notice && !st.graceEndAt;
-  if (BT.notice) $('#race-note').textContent = `${BT.notice}拼的进度不会丢`;
-  else battleTick();
+  flipPlay(box, before);
+  if (BT.notice) { $('#race-note').hidden = false; $('#race-note').textContent = `${BT.notice}拼的进度不会丢`; }
+  else if (st.mode === 'quiz') $('#race-note').hidden = true;
+  else $('#race-note').hidden = !st.graceEndAt;
+  if (st.mode === 'quiz') quizNote(); else { $('#quiz-res').hidden = true; if (!BT.notice) battleTick(); }
+}
+
+const LEN = new Map();
+/** 一个词要拼几个字母（和拼写器算的一样：只算字母） */
+function lettersOf(w) {
+  if (!w) return 0;
+  if (!LEN.has(w.key)) LEN.set(w.key, new WordTyper(w.key, { phrase: w.kind !== 'word' }).length);
+  return LEN.get(w.key);
+}
+
+/**
+ * 一个人当前这个词的字母格。自己的看本地拼写器；别人的看最新收到的打字进度（比服务器的状态新就用它）。
+ * 抢答答完了：拼对全绿，没拼对全灰。退出的、拼完的显示字。超过 16 个字母的词画成一条进度条
+ */
+function cellsHtml(p, st) {
+  const quiz = st.mode === 'quiz';
+  if (p.left) return '<span class="sb__cells is-text">退出</span>';
+  if (!quiz && p.finished) return '<span class="sb__cells is-text">拼完了</span>';
+  const i = quiz ? P.i : p.me ? P.i : p.idx;
+  let n = 0, len = lettersOf(BT.words?.[i]), bad = false, state = '';
+  const mine = p.me && P.cur?.typer && P.cur.card?.key === BT.words?.[P.i]?.key;
+  if (mine) {
+    const t = P.cur.typer;
+    len = t.length;
+    n = t.revealed ? 0 : t.pos;
+    bad = !!t.wrong;
+    if (P.cur.done) state = P.cur.correct ? 'ok' : 'bad';
+  } else if (quiz && p.qa) {
+    state = p.qa;
+  } else {
+    const t = BT.typing.get(p.id);
+    if (t && (quiz ? t.i === i : t.i >= i)) { // 竞速时打字进度常常比服务器的状态先到（已经在拼下一个词了）
+      ({ n, len } = t);
+      bad = t.bad && Date.now() - t.at < 450;
+    }
+  }
+  if (state) n = len;
+  if (!len) return '<span class="sb__cells"></span>';
+  const cls = `sb__cells${bad ? ' is-bad' : ''}${state ? ` is-ans-${state}` : ''}`;
+  if (len > 16) return `<span class="${cls} is-long" aria-hidden="true"><i style="width:${(n / len) * 100}%"></i></span>`;
+  return `<span class="${cls}" aria-hidden="true">${Array.from({ length: len }, (_, k) => `<i${k < n ? ' class="on"' : ''}></i>`).join('')}</span>`;
+}
+
+/** 只换某个人那一行的字母格（打字进度来了的时候） */
+function battleCells(id) {
+  const st = BT.st;
+  if (!id || !st || !BT.running) return;
+  const p = st.players.find((x) => x.id === id);
+  const el = $('#race-list').querySelector?.(`[data-id="${id}"] .sb__cells`);
+  if (p && el && 'outerHTML' in el) el.outerHTML = cellsHtml(p, st);
+}
+
+/** FLIP 换位：先记下每一行原来的位置，重画后从原位置滑到新位置 */
+function flipFirst(box) {
+  const at = new Map();
+  for (const el of box.querySelectorAll('[data-id]')) if (el.getBoundingClientRect) at.set(el.dataset.id, el.getBoundingClientRect());
+  return at;
+}
+function flipPlay(box, before) {
+  if (!before.size || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  for (const el of box.querySelectorAll('[data-id]')) {
+    const a = before.get(el.dataset.id);
+    if (!a) continue;
+    const b = el.getBoundingClientRect(), dx = a.left - b.left, dy = a.top - b.top;
+    if (!dx && !dy) continue;
+    el.style.transition = 'none';
+    el.style.transform = `translate(${dx}px, ${dy}px)`;
+    void el.offsetWidth;
+    el.style.transition = '';
+    el.style.transform = '';
+  }
+}
+
+/** 加分时在那一行的分数旁边飘出“+12 连对 ×3”，1.2 秒后消失 */
+function battleFloat(g) {
+  const row = $('#race-list').querySelector?.(`[data-id="${g.id}"]`), fx = $('#race-fx');
+  if (!row?.getBoundingClientRect || !fx?.appendChild || $('#practice-run').hidden) return;
+  const r = row.getBoundingClientRect(), base = $('#race').getBoundingClientRect();
+  const el = document.createElement('span');
+  el.className = 'sb__float';
+  el.textContent = `+${g.pts}${g.streak >= 3 ? ` 连对 ×${g.streak}` : ''}`;
+  el.style.setProperty('--pc', battleColor(g.id));
+  el.style.left = `${r.right - base.left}px`;
+  el.style.top = `${r.top - base.top}px`;
+  fx.appendChild(el);
+  setTimeout(() => el.remove(), 1300);
 }
 
 function battleMine(st, me) {
@@ -404,29 +655,65 @@ function battleMine(st, me) {
     const row = st.players.find((p) => p.me);
     const marks = (BT.marks?.length || 0) > me.marks.length ? BT.marks : me.marks;
     const done = marks.filter((x) => x?.ok).length;
-    const head = BT.quit || row?.left ? '你中途退出了，按退出时的进度算' : `你拼完了，拼出 <b>${done}</b>/${st.count} 个${row?.finished && row.ms != null ? `，用时 <b class="mono">${clock(row.ms)}</b>` : ''}`;
+    const head = BT.quit || row?.left ? '你中途退出了，按退出时的进度算' : `你拼完了，拼出 <b>${done}</b>/${st.count} 个${row?.finished && row.ms != null ? `，用时 <b class="mono">${clock(row.ms)}</b>` : ''}`
+      + (row ? `，<b class="mono">${row.score || 0}</b> 分` : '');
     return `<p>${head}。</p><p class="muted" id="bt-wait">${st.graceEndAt ? '' : '等其他人拼完…'}</p>`;
   }
   if (st.state === 'finished') {
     const row = st.players.find((p) => p.me);
-    return `<div class="ch-mine__rank"><span class="muted">你的名次</span><b>${me.rank}</b><span class="muted">/ ${st.players.length}</span></div>`
-      + `<div class="ch-mine__stats"><span><b>${row.done}</b>/${st.count} 个拼出来</span>`
-      + `<span>用时 <b class="mono">${row.ms == null ? '—' : clock(row.ms)}</b></span><span>正确率 <b>${Math.round(row.acc * 100)}%</b></span></div>`
+    return podiumHtml(st.players)
+      + `<p class="bt-me">你是第 <b>${me.rank}</b> 名（共 ${st.players.length} 人）</p>`
+      + `<div class="ch-mine__stats"><span><b class="mono">${row.score || 0}</b> 分</span><span>拼对 <b>${row.done}</b>/${st.count}</span>`
+      + `<span>平均每个 <b class="mono">${secs(row.avg)}</b></span><span>正确率 <b>${pct(row.acc)}</b></span><span>最长连对 <b>${row.best || 0}</b></span></div>`
+      + titlesHtml(st.players)
       + (row.left ? '<p class="muted">中途退出，按退出时的进度算。</p>' : row.cut ? '<p class="muted">时间到的时候还没拼完，按拼到的进度算。</p>' : '');
   }
   return '';
 }
 
+/** 领奖台：前三名，第一名在中间最高 */
+function podiumHtml(players) {
+  const top = players.slice(0, 3);
+  const order = [top[1], top[0], top[2]].filter(Boolean);
+  return '<div class="podium">' + order.map((p) => `<div class="podium__p is-r${p.rank}${p.me ? ' is-me' : ''}" style="--pc:${battleColor(p.id)}">`
+    + `<span class="podium__n">${esc(p.name)}${p.me ? '<small>（我）</small>' : ''}</span><b class="podium__s mono">${p.score || 0}</b>`
+    + `<span class="podium__step"><span>${p.rank}</span></span></div>`).join('') + '</div>';
+}
+
+/** 称号：最快一击（最快拼对一个词）、最稳（按键正确率最高）、连对王（最长连对，至少 3 个）。两个人以上才给 */
+function battleTitles(players) {
+  if (players.length < 2) return [];
+  const pick = (list, cmp) => list.slice().sort((a, b) => cmp(a, b) || a.rank - b.rank)[0];
+  const out = [];
+  const fast = pick(players.filter((p) => p.fastest != null), (a, b) => a.fastest - b.fastest);
+  if (fast) out.push({ title: '最快一击', p: fast, text: secs(fast.fastest) });
+  const steady = pick(players.filter((p) => p.done > 0 && p.acc > 0), (a, b) => b.acc - a.acc);
+  if (steady) out.push({ title: '最稳', p: steady, text: `正确率 ${pct(steady.acc)}` });
+  const combo = pick(players.filter((p) => (p.best || 0) >= 3), (a, b) => b.best - a.best);
+  if (combo) out.push({ title: '连对王', p: combo, text: `连对 ${combo.best} 个` });
+  return out;
+}
+function titlesHtml(players) {
+  const list = battleTitles(players);
+  return list.length ? `<div class="bt-titles">${list.map((t) => `<span class="bt-title" style="--pc:${battleColor(t.p.id)}"><b>${t.title}</b>`
+    + `<span>${esc(t.p.name)}${t.p.me ? '（我）' : ''} · ${t.text}</span></span>`).join('')}</div>` : '';
+}
+
+const BT_HEAD = '<div class="row ch-row bt-row bt-head" aria-hidden="true"><span class="ch-row__rank">名次</span><span class="ch-row__name">选手</span>'
+  + '<span class="bt-row__score">积分</span><span class="ch-row__done">拼对</span><span class="bt-row__avg">平均</span><span class="ch-row__acc">正确率</span>'
+  + '<span class="bt-row__best">连对</span></div>';
+
 function battleRow(p, st) {
   const chips = `${p.host && st.state !== 'finished' ? '<span class="chip chip--plain">房主</span>' : ''}${p.me ? '<span class="chip chip--accent">我</span>' : ''}`;
-  const name = `<span class="ch-row__name"><span class="bt-row__nm">${esc(p.name)}</span>${chips}</span>`;
+  const name = `<span class="ch-row__name"><span class="bt-row__dot" style="--pc:${battleColor(p.id)}" aria-hidden="true"></span><span class="bt-row__nm">${esc(p.name)}</span>${chips}</span>`;
   const cls = `row ch-row bt-row${p.me ? ' is-me' : ''}${p.online || st.state === 'finished' ? '' : ' is-off'}`;
   if (st.state === 'finished') {
     const flag = p.left ? '退出' : p.cut ? '没拼完' : '';
     const t = tapAttrs(p.wrong && p.id, BT.open); // 只有发起人拿得到 wrong，能点开看
     return `<div class="${cls}${p.rank <= 3 ? ' is-top' : ''}${t.cls}"${t.attrs}><span class="ch-row__rank">${p.rank}</span>${name}`
-      + `<span class="ch-row__done">${p.done}/${st.count}</span><span class="ch-row__time mono">${p.ms == null ? '—' : clock(p.ms)}</span>`
-      + `<span class="ch-row__acc muted">${flag || `${Math.round(p.acc * 100)}%`}</span>${t.more}</div>`
+      + `<b class="bt-row__score mono">${p.score || 0}</b><span class="ch-row__done">${p.done}/${st.count}</span>`
+      + `<span class="bt-row__avg mono">${p.avg == null ? '—' : `${(p.avg / 1000).toFixed(1)}s`}</span>`
+      + `<span class="ch-row__acc muted">${flag || pct(p.acc)}</span><span class="bt-row__best muted">${p.best ? `×${p.best}` : '—'}</span>${t.more}</div>`
       + (t.open ? wrongLine(BT.words, p.wrong, st.count - p.idx) : '');
   }
   if (st.state === 'lobby') {
@@ -435,7 +722,19 @@ function battleRow(p, st) {
   }
   const s = p.left ? '退出了' : p.finished ? '拼完了' : !p.online ? '掉线了' : `${p.idx}/${st.count}`;
   return `<div class="${cls} bt-row--race">${name}<span class="race__bar bt-row__bar" aria-hidden="true"><i style="width:${Math.min(100, (p.idx / st.count) * 100)}%"></i></span>`
-    + `<span class="bt-row__s mono">${s}</span></div>`;
+    + `<b class="bt-row__score mono">${p.score || 0}</b><span class="bt-row__s mono">${s}</span></div>`;
+}
+
+/** 房间总分（再来一局以后）：每一局的积分加起来，按总分排 */
+function renderTotals(st, show) {
+  const list = st?.totals || [];
+  $('#bt-totals').hidden = !show || !list.length;
+  if ($('#bt-totals').hidden) return;
+  const rounds = Math.max(...list.map((t) => t.rounds));
+  $('#bt-totals-sub').textContent = `· ${rounds} 局`;
+  $('#bt-totals-list').innerHTML = list.map((t, k) => `<li class="${t.me ? 'is-me' : ''}" style="--pc:${battleColor(t.id)}">`
+    + `<span class="bt-tot__r">${k + 1}</span><span class="bt-tot__dot" aria-hidden="true"></span><span class="bt-tot__n">${esc(t.name)}${t.me ? '（我）' : ''}</span>`
+    + `<span class="muted">${t.wins ? `赢了 ${t.wins} 局` : ''}</span><b class="mono">${t.score}</b></li>`).join('');
 }
 
 function renderBattle() {
@@ -444,7 +743,9 @@ function renderBattle() {
   const me = st?.me, state = info.state;
   $('#bt-title').textContent = info.title || '听音拼写对战';
   const round = info.round || 1;
-  $('#bt-sub').textContent = `${info.creator} 开的实时对战${round > 1 ? ` · 第 ${round} 局` : ''} · ${wordsText(info)} · ${st ? st.players.length : info.players}/${info.max} 人`;
+  const mode = info.mode === 'quiz' ? 'quiz' : 'race';
+  $('#bt-sub').textContent = `${info.creator} 开的实时对战 · ${BT_MODE_NAME[mode]}${round > 1 ? ` · 第 ${round} 局` : ''} · ${wordsText(info)} · ${st ? st.players.length : info.players}/${info.max} 人`;
+  $('#bt-join-rules').textContent = `实时对战要大家同时在线：房主点开始后倒计时 3.5 秒。${BT_RULES[mode]}不能偷看，不会的可以跳过（算没拼出来）。`;
   $('#bt-net').hidden = !BT.fatal && !BT.notice;
   $('#bt-net-text').textContent = BT.fatal || BT.notice;
   $('#bt-net').classList.toggle('is-bad', !!BT.fatal);
@@ -454,10 +755,16 @@ function renderBattle() {
   if (!$('#bt-join').hidden && !$('#bt-name').value) $('#bt-name').value = lsGet('chuanting.nick', '');
   const lobby = !!me && state === 'lobby' && !BT.fatal;
   $('#bt-lobby').hidden = !lobby;
-  // 每局几个词、换词库：只有房主能改。生词本出题且题库不超过 5 个词时只有“全部”，不用选
+  // 玩法、每局几个词、换词库：只有房主能改。生词本出题且题库不超过 5 个词时只有“全部”，不用选
   const list = st?.src?.type === 'list';
   const pool = st?.pool || st?.count || 0, choices = list ? listChoices(st.count) : perChoices(pool);
-  $('#bt-per').hidden = !lobby || !me.host || choices.length < 2;
+  $('#bt-per').hidden = !lobby || !me.host;
+  $('#bt-per-n').hidden = choices.length < 2;
+  if (!$('#bt-per').hidden) {
+    $('#bt-mode-seg').innerHTML = BT_MODES.map(([k, label]) => `<button data-mode="${k}" class="${k === mode ? 'on' : ''}" aria-pressed="${k === mode}">${label}</button>`).join('');
+  }
+  $('#bt-rules').hidden = !lobby;
+  $('#bt-rules').textContent = BT_RULES[mode];
   $('#bt-list-box').hidden = $('#bt-per').hidden || !list || !WL.index;
   if (!$('#bt-per').hidden) {
     $('#bt-per-seg').innerHTML = choices.map((n) => `<button data-per="${n}" class="${n === st.count ? 'on' : ''}" aria-pressed="${n === st.count}">`
@@ -481,7 +788,7 @@ function renderBattle() {
     $('#bt-tip').textContent = me.host
       ? (!others.length ? '把邀请发给朋友，等他们进来。也可以自己先开始试试。'
         : waiting ? `还有 ${waiting} 人没点“准备好了”。人齐了就开始，没准备的人也会一起开始。` : '大家都准备好了，可以开始。')
-      : '等房主开始。先点“准备好了”，顺便打开手机的声音。开始后倒计时 3.5 秒，大家同时听同一组词。';
+      : `等房主开始。先点“准备好了”，顺便打开手机的声音。开始后倒计时 3.5 秒，${mode === 'quiz' ? '大家同时听同一个词，一个一个来' : '大家同时听同一组词'}。`;
   }
   const fin = !!me && state === 'finished';
   if (fin && BT.wrong == null && BT.words) BT.wrong = BT.words.filter((w, i) => !me.marks[i]?.ok);
@@ -497,7 +804,7 @@ function renderBattle() {
   $('#bt-wx').hidden = !WECHAT || !addWrong;
   $('#bt-next').hidden = !fin || !!BT.fatal;
   $('#bt-next').textContent = !canAgain ? '等房主点“再来一局”，你不用重新进房间。'
-    : me.host ? '点“再来一局”，大家留在房间里，题目换个顺序再比一次；还能叫新朋友进来。'
+    : me.host ? '点“再来一局”，大家留在房间里，换一批词再比一次（积分累计到房间总分）；还能叫新朋友进来，也能换玩法。'
       : '房主不在了，你也可以开下一局（你会成为房主）。';
   $('#bt-share').hidden = state !== 'lobby' || !!BT.fatal;
   $('#bt-code').textContent = BT.code;
@@ -507,7 +814,8 @@ function renderBattle() {
   const players = st?.players || [];
   $('#bt-count').textContent = !st ? '' : state === 'lobby' ? `${players.length}/${st.max} 人`
     : state === 'finished' ? `${players.length} 人` : `${players.filter((p) => p.finished).length}/${players.length} 人拼完`;
-  $('#bt-board').innerHTML = st ? players.map((p) => battleRow(p, st)).join('') : '';
+  $('#bt-board').innerHTML = st ? (state === 'finished' ? BT_HEAD : '') + players.map((p) => battleRow(p, st)).join('') : '';
+  renderTotals(st, !BT.fatal && (state === 'finished' || state === 'lobby') && (st?.round || 1) > 1);
   renderHard('bt', BT.words, fin ? st.misses : null, players.length, BT.hardAdded);
   $('#bt-hint').hidden = !fin || !players.some((p) => p.wrong);
   battleTick();
@@ -563,7 +871,7 @@ function wordsText(i) {
 
 function battleInvite() {
   const i = BT.st || BT.info;
-  return `我在川听开了一个听音拼写对战房间${i.title ? `「${i.title}」` : ''}，${wordsText(i)}，现在进来一起拼！\n`
+  return `我在川听开了一个听音拼写对战房间${i.title ? `「${i.title}」` : ''}（${BT_MODE_NAME[i.mode] || '竞速'}），${wordsText(i)}，现在进来一起拼！\n`
     + `用手机浏览器打开：${SITE_BASE}/?room=${BT.code}\n（在微信里的话，点右上角“…”选“在浏览器打开”）\n`
     + `房间码：${BT.code}\n要同时在线，房主点开始以后就进不来了。`;
 }
@@ -599,6 +907,11 @@ if (typeof document !== 'undefined' && $('#practice-battle')) {
     if (!battleSend({ t: 'per', n })) toast('还没连上，稍等一下');
   });
   $('#bt-list').addEventListener('change', (e) => { if (e.target.value !== BT.st?.src?.id) battleRepool({ id: e.target.value }); });
+  $('#bt-mode-seg').addEventListener('click', (e) => {
+    const b = e.target.closest?.('[data-mode]');
+    if (!b || b.dataset.mode === BT.st?.mode) return;
+    if (!battleSend({ t: 'mode', mode: b.dataset.mode })) toast('还没连上，稍等一下');
+  });
   $('#bt-retry').addEventListener('click', () => { BT.tries = 0; BT.opened = false; battleConnect(); renderBattle(); });
   $('#bt-add-wrong').addEventListener('click', async () => {
     if (await addWordsToBook(BT.wrong || [])) { BT.added = true; renderBattle(); }

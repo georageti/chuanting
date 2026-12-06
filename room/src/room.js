@@ -3,6 +3,8 @@
 // 原来的房间码挑战（kind: challenge）2026-12-05 下线了：还没过期的旧挑战房间打开时说“已下线”，到期照样自动删掉。
 // WebSocket 用休眠接口（acceptWebSocket）：没人说话时对象可以休眠、不计费；客户端的 "ping" 由运行时直接回 "pong"。
 // 每个对象同一时间只能有一个 alarm，所以“该做的事”统一由 #schedule() 排：每次唤醒先处理所有到期的事，再把 alarm 设到剩下最早的那个。
+// 实时打字进度（{t: 'typing', i, n, len, bad}：第几个词、打对了几个字母、这个词几个字母、刚才那一下错没错）不读不写存储，
+// 原样加上发的人的 pid 转给房间里其他人；不带字母本身。每个连接 1 秒最多转 6 条（客户端最多发 4 条）。
 import { DurableObject } from 'cloudflare:workers';
 import * as C from './common.js';
 import * as B from './battle.js';
@@ -11,6 +13,7 @@ const gone = () => ({ status: 404, error: '这个房间不存在，或者已经�
 export const RETIRED = '挑战已经下线了，现在只有实时对战。可以开一个对战房间，把房间码发给朋友';
 const OPEN = 1;
 const RATE = 20;
+const TYPING_RATE = 6;
 // 一条消息最长多少字：房主换题时整局的词一起发（最多 100 个，带音标和释义大约 8 KB），留足余量
 const MAX_MSG = 32 * 1024;
 // 关闭连接的代码：4000 在别的页面打开了；4003 进不去（满了、已经开始）；4004 房间没了
@@ -34,6 +37,7 @@ export class RoomDO extends DurableObject {
     super(ctx, env);
     this.cfg = B.config(env);
     this.rate = new WeakMap(); // 每个连接 1 秒内收了几条消息（对象休眠后清零，不要紧）
+    this.typing = new WeakMap(); // 打字进度另外计数
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
   }
 
@@ -85,9 +89,9 @@ export class RoomDO extends DurableObject {
   }
 
   // ---------- RPC 方法（给 Worker 调，必须是类上的普通方法） ----------
-  create({ code, title, creator, words, token, ttl, src, per }) { return safe(async () => {
+  create({ code, title, creator, words, token, ttl, src, per, mode }) { return safe(async () => {
     if (await this.ctx.storage.get('meta')) return { status: 409, error: '房间码已被占用' };
-    const m = B.newBattle({ code, title, creator, token, words, now: Date.now(), ttl, src, per });
+    const m = B.newBattle({ code, title, creator, token, words, now: Date.now(), ttl, src, per, mode });
     await this.#commit(m);
     return { status: 201, body: publicMeta(m) };
   }); }
@@ -121,7 +125,8 @@ export class RoomDO extends DurableObject {
     if (m.kind !== 'battle') return refuse(RETIRED, CLOSE.refused);
     const now = Date.now();
     B.tick(m, now, this.cfg);
-    try { B.join(m, { token, name, now }, this.cfg); } catch (e) {
+    let p;
+    try { p = B.join(m, { token, name, now }, this.cfg); } catch (e) {
       if (e instanceof C.BadRequest) return refuse(e.message, CLOSE.refused);
       throw e;
     }
@@ -129,7 +134,7 @@ export class RoomDO extends DurableObject {
       try { old.close(CLOSE.replaced, 'replaced'); } catch { /* 已经断了 */ }
     }
     this.ctx.acceptWebSocket(server, [token]);
-    server.serializeAttachment({ token });
+    server.serializeAttachment({ token, pid: p.pid }); // pid 给打字进度转发用（别人看到的是 pid，不是令牌）
     B.tick(m, now, this.cfg);
     await this.#commit(m);
     if (m.state !== 'lobby') this.#send(server, { t: 'words', words: m.words, round: m.round || 1 });
@@ -138,11 +143,25 @@ export class RoomDO extends DurableObject {
   }
 
   /** 限速：每个连接 1 秒最多 RATE 条（正常拼词远到不了），多的直接丢掉，免得有人刷消息把每天的免费写入额度用完 */
-  #tooFast(ws) {
+  #tooFast(ws, map = this.rate, max = RATE) {
     const now = Date.now();
-    let r = this.rate.get(ws);
-    if (!r || now - r.at >= 1000) { r = { at: now, n: 0 }; this.rate.set(ws, r); }
-    return ++r.n > RATE;
+    let r = map.get(ws);
+    if (!r || now - r.at >= 1000) { r = { at: now, n: 0 }; map.set(ws, r); }
+    return ++r.n > max;
+  }
+
+  /** 打字进度：检查一下数字，加上 pid 转给其他人。不读不写存储（不知道比赛到哪了，过时的由客户端按词序号丢掉） */
+  #relayTyping(ws, msg) {
+    const pid = ws.deserializeAttachment()?.pid;
+    if (!pid || this.#tooFast(ws, this.typing, TYPING_RATE)) return;
+    const int = (v) => (Number.isInteger(v) ? v : -1);
+    const i = int(msg.i), n = int(msg.n), len = int(msg.len), round = msg.round == null ? null : int(msg.round);
+    if (!(i >= 0 && i < C.LIMITS.words && len >= 1 && len <= 80 && n >= 0 && n <= len) || (round != null && !(round >= 1))) return;
+    const out = JSON.stringify({ t: 'typing', id: pid, round, i, n, len, bad: msg.bad === true });
+    for (const w of this.ctx.getWebSockets()) {
+      if (w === ws || w.readyState !== OPEN) continue;
+      try { w.send(out); } catch { /* 对方已经断了 */ }
+    }
   }
 
   async webSocketMessage(ws, raw) {
@@ -151,6 +170,7 @@ export class RoomDO extends DurableObject {
     try { msg = JSON.parse(raw); } catch { return; }
     // 对时：客户端发本地时间 c，服务器带上自己的时间 s 原样回去，客户端用来估算时钟差
     if (msg?.t === 'sync') { this.#send(ws, { t: 'sync', c: msg.c, s: Date.now() }); return; }
+    if (msg?.t === 'typing') { this.#relayTyping(ws, msg); return; }
     const token = ws.deserializeAttachment()?.token;
     const m = await this.#meta();
     if (!m || m.kind !== 'battle') { try { ws.close(CLOSE.gone, 'gone'); } catch { /* 已经断了 */ } return; }

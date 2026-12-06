@@ -155,8 +155,12 @@ async function listQuestion(id, n, same = null) {
 
 // ---------- 开房面板 ----------
 // 题目：〔词库〕选一个；〔我的生词本〕从某一组、多选的词或者整个生词本里出（最多 100 个，每局从里面抽）。
-// 每局几个词：10 / 20 / 30 / 50 / 100，或者自己填 1–100。
-const SU = { src: 'list', listId: null, n: 20, custom: false, pre: null, book: null, pick: 'all', onDone: null };
+// 每局几个词：10 / 20 / 30 / 50 / 100，或者自己填 1–100。玩法：竞速或抢答（开房后房主在大厅里还能换）。
+const SU = { src: 'list', listId: null, n: 20, custom: false, pre: null, book: null, pick: 'all', onDone: null, mode: 'race' };
+const SU_MODE_TIP = {
+  race: '大家拼同一组词，各拼各的，看得到彼此打到哪了。拼对一个 +10，连对有加成；第一个人拼完后其他人还有 60 秒。',
+  quiz: '一个词一个词来，大家同时听同一个词，越早拼对分越高（10、7、5、3 分）。有人拼对后 5 秒、最长 20 秒揭晓答案。',
+};
 const SU_CHOICES = [10, 20, 30, 50, 100];
 
 /** 打开开房面板。book：{label, items} 从生词本的一组或多选的词来（默认选“我的生词本”）；onDone：开好房间后调 */
@@ -166,6 +170,7 @@ function openSetup({ book = null, onDone = null } = {}) {
   SU.n = Math.max(1, Math.min(ROOM_MAX_WORDS, Number(lsGet('chuanting.battleN', '20')) || 20));
   SU.custom = !SU_CHOICES.includes(SU.n);
   SU.listId = SU.listId || lsGet('chuanting.battleList', '') || null;
+  SU.mode = lsGet('chuanting.battleMode', 'race') === 'quiz' ? 'quiz' : 'race';
   showTab('practice');
   for (const id of ['practice-home', 'practice-run', 'practice-done', 'practice-battle']) $('#' + id).hidden = true;
   $('#practice-setup').hidden = false;
@@ -214,6 +219,8 @@ function renderSetup() {
   if ($('#practice-setup').hidden) return;
   const list = SU.src === 'list';
   $$('#su-src button').forEach((b) => { const on = b.dataset.src === SU.src; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); });
+  $$('#su-mode button').forEach((b) => { const on = b.dataset.mode === SU.mode; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); });
+  $('#su-mode-tip').textContent = SU_MODE_TIP[SU.mode];
   $('#su-lists').hidden = !list;
   $('#su-book').hidden = list;
   const index = WL.index;
@@ -291,10 +298,11 @@ async function createBattle() {
   lsSet('chuanting.nick', name);
   lsSet('chuanting.battleN', String(SU.n));
   if (SU.src === 'list') lsSet('chuanting.battleList', SU.listId);
+  lsSet('chuanting.battleMode', SU.mode);
   loading(true, '正在开房间…');
   try {
     const q = await setupQuestion();
-    const r = await roomApi('/api/challenges', { kind: 'battle', token: roomId(), name, ...q }, { retry: false });
+    const r = await roomApi('/api/challenges', { kind: 'battle', token: roomId(), name, mode: SU.mode, ...q }, { retry: false });
     $('#practice-setup').hidden = true;
     SU.onDone?.();
     SU.onDone = null;
@@ -429,6 +437,10 @@ if (typeof document !== 'undefined' && $('#practice-setup')) {
     if (b) { SU.listId = b.dataset.list; renderSetup(); }
   });
   $('#su-book-pick').addEventListener('change', (e) => { SU.pick = e.target.value; renderSetup(); });
+  $('#su-mode').addEventListener('click', (e) => {
+    const b = e.target.closest?.('[data-mode]');
+    if (b) { SU.mode = b.dataset.mode === 'quiz' ? 'quiz' : 'race'; renderSetup(); }
+  });
   $('#su-n').addEventListener('click', (e) => {
     const b = e.target.closest?.('[data-n]');
     if (!b) return;
