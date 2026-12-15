@@ -2,6 +2,7 @@
 import json
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -18,7 +19,7 @@ class SessionsTest(unittest.TestCase):
         self.paths = patch.multiple(store, HOME=home, DB_PATH=home / "test.db",
                                     CONFIG_PATH=home / "config.json", _conn=None)
         self.paths.start()
-        self.client = TestClient(server.app)
+        self.client = TestClient(server.app, base_url="http://127.0.0.1")
         store.save_config({"ai": {"provider": "original"}})
 
     def tearDown(self):
@@ -297,7 +298,7 @@ class SessionsTest(unittest.TestCase):
             {"id": "g_fromphone001", "name": "共用", "keys": [keys[2]]},           # 不同组号同名：并进同名组
             {"id": "g_fromphone002", "name": "手机组", "keys": [keys[3], keys[3]]},  # 新组：保留组号
             {"id": "bad id", "name": "", "keys": [keys[0]]},                        # 没名字：跳过
-        ], "known": backup["known"] + [{"key": keys[3], "added": 1}]}
+        ], "known": backup["known"] + [{"key": keys[3], "added": time.time() + 60}]}
         r = self.post("/api/import/backup", **incoming)
         self.assertEqual(r["groups"], 1)
         groups = {g["name"]: g for g in self.client.get("/api/groups").json()}

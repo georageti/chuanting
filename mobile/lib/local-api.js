@@ -46,7 +46,8 @@ function merge(base, over) {
   return out;
 }
 
-export function createApi(db, { onScanProgress = () => {} } = {}) {
+/** needDict：词典在后台下载，查词典之前先等它（不然会把“还没下载好”当成“词典里没有”）。用到 lx 查词的地方前面都要有 */
+export function createApi(db, { onScanProgress = () => {}, needDict = async () => {} } = {}) {
   // ---------- 设置 ----------
   async function loadConfig() {
     const row = await db.get('kv', 'config');
@@ -265,6 +266,7 @@ export function createApi(db, { onScanProgress = () => {} } = {}) {
       try { got = await ai.generate(reqs, cfg); }
       catch (e) { warnings.push(e instanceof ai.AIError ? `AI 生成失败，先用原文句子：${e.message}` : `AI 生成出错，先用原文句子：${e.name}`); }
     }
+    if (missing.some((it) => !got[it.key]?.length)) await needDict(); // 用原句挖空要还原词形
     for (const it of missing) {
       if (got[it.key]?.length) await addContexts(it.key, got[it.key], `ai:${provider}`);
       else {
@@ -278,6 +280,7 @@ export function createApi(db, { onScanProgress = () => {} } = {}) {
 
   // ---------- 扫描 ----------
   async function scanText(content, cfg) {
+    await needDict();
     const sentences = ex.usableSentences(content);
     const warnings = [];
     let analysis = null, source = 'dict';
@@ -445,8 +448,15 @@ export function createApi(db, { onScanProgress = () => {} } = {}) {
   async function importBackup(data) {
     if (!data || data.format !== 'chuanting-backup/1') err('不是川听的学习记录文件');
     let added = 0, updated = 0;
+    // 一个词不能既在生词本里又是“已会”：两边不一样时，后发生的算数（标已会的时间、加进生词本的时间谁晚听谁的）。和 Mac 版 store.py 一致
+    const known = new Map((await db.all('known')).map((k) => [k.key, k.added || 0]));
+    const had = new Set(known.keys());
+    for (const k of data.known || []) if (k.key) known.set(k.key, Math.max(known.get(k.key) || 0, k.added || now()));
+    const inBook = new Map((await allItems()).map((it) => [it.key, it.added || 0]));
+    for (const src of data.items || []) if (src.key) inBook.set(src.key, Math.max(inBook.get(src.key) || 0, src.added || 0));
+    for (const [key, at] of known) if (inBook.has(key) && at < inBook.get(key)) known.delete(key);
     for (const src of data.items || []) {
-      if (!src.key) continue;
+      if (!src.key || known.has(src.key)) continue;
       let it = await getItem(src.key);
       if (!it) {
         it = { key: src.key, kind: src.kind || 'word', translation: src.translation || '', phonetic: src.phonetic || '', tags: src.tags || [],
@@ -465,8 +475,11 @@ export function createApi(db, { onScanProgress = () => {} } = {}) {
       }
       await db.put('items', it);
     }
-    const known = await knownSet();
-    for (const k of data.known || []) if (k.key && !known.has(k.key)) await db.put('known', { key: k.key, added: k.added || now() });
+    for (const key of had) if (!known.has(key)) await db.del('known', key); // 标过已会、后来又加回生词本的
+    for (const [key, at] of known) {
+      if (!had.has(key)) await db.put('known', { key, added: at });
+      if (inBook.has(key)) await removeItem(key);
+    }
     const seen = new Set((await db.all('log')).map((l) => `${l.day}|${l.key}|${l.at}`));
     let logs = 0;
     for (const l of data.log || []) if (!seen.has(`${l.day}|${l.key}|${l.at}`)) { await db.put('log', { ...l }); logs++; }
@@ -524,6 +537,7 @@ export function createApi(db, { onScanProgress = () => {} } = {}) {
     ['GET', /^\/api\/docs\/(\d+)\/sentences$/, async (m) => {
       const d = await db.get('docs', +m[1]);
       if (!d) err('文档不存在', 404);
+      await needDict();
       const sents = d.meta?.sents?.length ? clone(d.meta.sents) : dictSentences(d);
       const inList = new Set((await db.all('items')).map((i) => i.key));
       for (const s of sents) {
@@ -535,6 +549,7 @@ export function createApi(db, { onScanProgress = () => {} } = {}) {
     ['POST', /^\/api\/items\/pick$/, async (m, q, body) => {
       const d = await db.get('docs', +body.doc_id);
       if (!d) err('文档不存在', 404);
+      await needDict();
       const cfg = await loadConfig();
       const cands = [], keys = [], warnings = [];
       for (const pk of (body.picks || []).slice(0, 200)) {
@@ -592,6 +607,7 @@ export function createApi(db, { onScanProgress = () => {} } = {}) {
     }],
     // 直接加一组词（挑战里没拼出来的）：没有文档和例句，用本地词典补全音标、等级和释义；Mac 版 server.py 同名接口一样
     ['POST', /^\/api\/items\/direct$/, async (m, q, body) => {
+      await needDict();
       const cands = [], keys = [];
       for (const raw of (body.items || []).slice(0, 200)) {
         const key = String(raw?.key ?? '').replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim();

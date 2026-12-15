@@ -36,7 +36,7 @@
 import { BadRequest, uniqueName, cleanText, cleanWords, LIMITS, DAY, missCounts } from './common.js';
 
 export const BATTLE_TTL = DAY;
-export const DEFAULTS = { countdown: 3500, grace: 60000, hostGrace: 15000, lobbyDrop: 30000, raceDrop: 60000, maxPlayers: 8,
+export const DEFAULTS = { countdown: 3500, grace: 60000, hostGrace: 15000, lobbyDrop: 30000, startKeep: 15000, raceDrop: 60000, maxPlayers: 8,
   quizMax: 20000, quizAfter: 5000, reveal: 3000 };
 export const PER_DEFAULT = 10;
 export const MODES = ['race', 'quiz', 'timed', 'survival'];
@@ -56,6 +56,7 @@ export function config(env = {}) {
     grace: n(env.BATTLE_GRACE_MS, DEFAULTS.grace),
     hostGrace: n(env.BATTLE_HOST_MS, DEFAULTS.hostGrace),
     lobbyDrop: n(env.BATTLE_LOBBY_DROP_MS, DEFAULTS.lobbyDrop),
+    startKeep: n(env.BATTLE_START_KEEP_MS, DEFAULTS.startKeep),
     raceDrop: n(env.BATTLE_RACE_DROP_MS, DEFAULTS.raceDrop),
     quizMax: n(env.BATTLE_QUIZ_MAX_MS, DEFAULTS.quizMax),
     quizAfter: n(env.BATTLE_QUIZ_AFTER_MS, DEFAULTS.quizAfter),
@@ -370,7 +371,8 @@ export function handle(m, token, msg, now, cfg) {
     case 'start': {
       if (m.state !== 'lobby') return {};
       if (m.host !== token) return { error: '只有房主能开始' };
-      for (const q of list(m)) if (!q.online) delete m.players[q.token]; // 掉线的人不参加这一局
+      // 掉线的人不参加这一局。点过“准备好了”、刚掉线不久的留着（多半是切到微信回个消息，马上就回来）；一直不回来的按比赛中掉线算
+      for (const q of list(m)) if (!q.online && !(q.ready && q.offlineAt != null && now - q.offlineAt < cfg.startKeep)) delete m.players[q.token];
       Object.assign(m, draw(m));
       if (isList(m) && !m.stale) m.src.cursor += m.words.length; // 词库往后挪；用的是上一局的旧词就不挪
       m.stale = false;
@@ -395,8 +397,11 @@ export function handle(m, token, msg, now, cfg) {
       if (i < p.idx) return { ack: true }; // 断线重连后重发的，已经算过了
       if (i !== p.idx || i >= m.words.length) return { error: '进度对不上，请刷新页面', ack: true };
       const skipped = msg.skipped === true, at = Math.max(0, now - m.startAt);
-      // 这个词用了多久：从上一个词拼完（第一个词从开赛）到现在
-      p.marks[i] = { ok: msg.ok === true && !skipped, skipped, mistakes: clampInt(msg.mistakes, 0, 99), ms: Math.max(0, at - (p.lastAt || 0)) };
+      // 这个词用了多久：用客户端报的（看到这个词到拼完），只用来算“最快一击”和“平均每个几秒”，不影响积分和名次。
+      // 不能用两次收到的时间差：网络卡一下、几个词一起送到时，会算出几毫秒拼完一个词。旧版网页不带 ms，还按时间差算
+      const c = msg.ms == null ? NaN : Number(msg.ms);
+      const ms = Number.isFinite(c) ? Math.max(0, Math.min(at, Math.round(c))) : Math.max(0, at - (p.lastAt || 0));
+      p.marks[i] = { ok: msg.ok === true && !skipped, skipped, mistakes: clampInt(msg.mistakes, 0, 99), ms };
       award(p, p.marks[i], RACE_PTS);
       p.idx = i + 1;
       p.lastAt = at;

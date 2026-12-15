@@ -19,15 +19,28 @@ self.addEventListener('activate', (e) => {
     .then(() => self.clients.claim()));
 });
 
+/** 打开页面：PAGE_WAIT 内没等到网络就先用缓存里的（地铁、电梯里手机显示有网、其实不通，干等会一直白屏） */
+const PAGE_WAIT = 3500;
+async function page(request) {
+  const cached = await caches.match('index.html');
+  let late = false;
+  const net = fetch(request).then((r) => {
+    // 已经用了缓存的页面，晚到的新页面就不存：新脚本没跟着下载，存了的话断网再打开就是“新页面配旧脚本”，打不开。
+    // 先复制再存：等缓存打开时页面可能已经读完，那时再复制会失败。出错的页面（404、502）不存，免得断网后打开的是错误页
+    if (r.ok && !late) { const copy = r.clone(); caches.open(CACHE).then((c) => c.put('index.html', copy)); }
+    return r;
+  });
+  if (!cached) return net;
+  const got = await Promise.race([net.catch(() => null), new Promise((r) => setTimeout(r, PAGE_WAIT, null))]);
+  late = !got;
+  return got || cached;
+}
+
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin) return;
   // 页面本身：先上网取新的，取不到再用缓存；其余文件：先用缓存
-  if (e.request.mode === 'navigate') {
-    e.respondWith(fetch(e.request).then((r) => { caches.open(CACHE).then((c) => c.put('index.html', r.clone())); return r; })
-      .catch(() => caches.match('index.html')));
-    return;
-  }
+  if (e.request.mode === 'navigate') { e.respondWith(page(e.request)); return; }
   e.respondWith(caches.match(e.request).then((hit) => hit || fetch(e.request).then((r) => {
     if (r.ok) { const copy = r.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); }
     return r;

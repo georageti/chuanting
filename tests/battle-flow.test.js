@@ -5,6 +5,8 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { harness, player, mine, state, plain } = require('./room-harness.js');
 
+/** 报上去的成绩去掉 ms（这个词用了多久，每次跑都不一样），顺便看它是个合理的数 */
+const noMs = ({ ms, ...m }) => { assert.ok(ms >= 0 && ms < 5000, `这个词用了 ${ms} ms`); return plain(m); };
 const WORDS = [{ key: 'apple', kind: 'word', meaning: '苹果' }, { key: 'make up for', kind: 'phrase', meaning: '弥补' },
   { key: 'banana', kind: 'word', meaning: '香蕉' }];
 
@@ -60,12 +62,12 @@ test('从链接进对战：填名字进房间、对时、准备；倒计时预�
   assert.match(h.element('#race-list').innerHTML, /我[\s\S]*老张|老张[\s\S]*我/);
 
   h.type('apple');
-  assert.deepEqual(h.ws().of('word').at(-1), { t: 'word', i: 0, round: 1, ok: true, skipped: false, mistakes: 0, keys: { ok: 5, total: 5 } }, '带上局数');
+  assert.deepEqual(noMs(h.ws().of('word').at(-1)), { t: 'word', i: 0, round: 1, ok: true, skipped: false, mistakes: 0, keys: { ok: 5, total: 5 } }, '带上局数');
   assert.match(h.element('#race-list').innerHTML, /我<\/span>.*width:33\.3/, '自己的进度条不等服务器就往前走');
   await h.flush();
   await h.nextCard();
   h.giveUp();
-  assert.deepEqual(h.ws().of('word').at(-1), { t: 'word', i: 1, round: 1, ok: false, skipped: true, mistakes: 0, keys: { ok: 5, total: 5 } });
+  assert.deepEqual(noMs(h.ws().of('word').at(-1)), { t: 'word', i: 1, round: 1, ok: false, skipped: true, mistakes: 0, keys: { ok: 5, total: 5 } });
   h.ws().recv(state('playing', { startAt: serverNow() - 5000, me: mine({ idx: 1, marks: [{ ok: true }] }) })); // 服务器只确认了第 1 个
 
   const first = h.ws();
@@ -294,7 +296,7 @@ test('再来一局：房主看到按钮，点了发 again；局数变了清掉�
   assert.equal(h.P.battle?.code, 'K7M2QX', '第 2 局开始拼');
   assert.equal(h.P.cards[0].key, 'banana', '用的是第 2 局的顺序');
   h.type('banana');
-  assert.deepEqual(plain(h.ws().of('word').at(-1)), { t: 'word', i: 0, round: 2, ok: true, skipped: false, mistakes: 0, keys: { ok: 6, total: 6 } });
+  assert.deepEqual(noMs(h.ws().of('word').at(-1)), { t: 'word', i: 0, round: 2, ok: true, skipped: false, mistakes: 0, keys: { ok: 6, total: 6 } });
 });
 
 test('再来一局：不是房主只看到“等房主”；房主掉线了谁都能点；错过了大厅直接在比赛中连回来也不丢题目', async () => {
@@ -341,12 +343,75 @@ test('网络记录：连上、对时、心跳、断线重连、状态变化、�
     players: [player({ name: '小王', me: true, rank: 1, idx: 1, done: 1, finished: true })] }));
   const text = h.netLogText();
   assert.match(text, /^川听对战网络记录 · 房间 K7M2QX · 第 1 局/);
-  assert.match(text, /延迟 \d+ ms · 断线 1 次 · 网络 看不到 · 心跳 25 秒 · 判定断线 60 秒/);
+  assert.match(text, /延迟 \d+ ms · 断线 1 次 · 网络 看不到 · 心跳 15 秒 · 判定断线 35 秒（比赛中 4 \/ 9 秒）/);
   for (const re of [/连接中/, /连上了，用了 \d+ ms/, /对时：往返 \d+ ms/, /心跳 \d+ ms/, /断开（代码 1006），连了 \d+ 秒/, /1 秒后重连/,
     /状态：— → 大厅/, /状态：大厅 → 比赛中/, /起跑：比开赛时间晚 \d+ ms/, /状态：比赛中 → 结束/, /这局成绩确认 1 次：中位 \d+ ms/]) {
     assert.match(text, re);
   }
   assert.equal(h.BT_NET.drops, 1);
+});
+
+test('网络“假活着”（连着但什么也收不到）：比赛中 9 秒就发现并马上重连，补发没确认的；大厅里 35 秒；有回音就不重连；10 秒还没连上就换一次', async () => {
+  const h = harness({ search: '?room=K7M2QX', info: { joined: true } });
+  await h.flush();
+  const first = h.ws();
+  first.open();
+  first.recv({ t: 'words', words: WORDS, round: 1 });
+  first.recv(state('playing', { startAt: Date.now() - 300 }));
+  const quiet = (ms) => { h.BT.lastMsgAt -= ms; if (h.BT.askedAt) h.BT.askedAt -= ms; h.battleAlive(); };
+  const pings = (ws) => ws.sent.filter((m) => m === 'ping').length;
+  quiet(3000);
+  assert.equal(pings(first), 0, '才安静 3 秒，不用问');
+  quiet(1500);
+  assert.equal(pings(first), 1, '比赛中安静 4 秒就问一声');
+  quiet(2000);
+  assert.equal(pings(first), 1, '等回音的时候不重复问');
+  first.recv('pong');
+  quiet(0);
+  assert.equal(h.sockets.length, 1, '有回音：连接是好的');
+
+  h.type('apple');
+  quiet(4500);
+  quiet(5500);
+  assert.equal(h.sockets.length, 2, '9 秒没有回音：马上重连，不用等');
+  assert.equal(first.closed, true);
+  assert.match(h.element('#race-note').textContent, /正在重连.*进度不会丢/);
+  const second = h.ws();
+  h.BT_NET.openStart -= 11000;
+  h.battleAlive();
+  assert.equal(second.closed, true, '10 秒还没连上：放弃这次，重新连');
+  h.ws().open();
+  assert.equal(h.ws().of('word').length, 1, '没被确认的成绩补发');
+
+  const l = harness({ search: '?room=K7M2QX', info: { joined: true } });
+  await l.flush();
+  l.ws().open();
+  l.ws().recv(state('lobby'));
+  const idle = (ms) => { l.BT.lastMsgAt -= ms; if (l.BT.askedAt) l.BT.askedAt -= ms; l.battleAlive(); };
+  idle(10000);
+  assert.equal(pings(l.ws()), 0, '大厅里不着急');
+  idle(6000);
+  assert.equal(pings(l.ws()), 1);
+  idle(15000);
+  assert.equal(l.sockets.length, 1);
+  idle(6000);
+  assert.equal(l.sockets.length, 2);
+});
+
+test('手机上：倒计时里有“先把键盘打开”的按钮；人多时积分条换成紧凑的样子', async () => {
+  const h = harness({ search: '?room=K7M2QX', info: { joined: true } });
+  await h.flush();
+  h.ws().open();
+  h.ws().recv(state('countdown', { startAt: Date.now() + 3000 }));
+  assert.match(h.element('#bt-mine').innerHTML, /id="bt-kb">点一下，先把键盘打开/);
+  const many = [];
+  h.element('#race-list').classList.toggle = (c, on) => { if (c === 'is-many') many.push(on); };
+  h.element('#race-list').querySelectorAll = () => [];
+  h.ws().recv({ t: 'words', words: WORDS, round: 1 });
+  const crowd = (n) => [player({ name: '小王', me: true }), ...Array.from({ length: n - 1 }, (_, i) => player({ name: `p${i}` }))];
+  h.ws().recv(state('playing', { startAt: Date.now() - 300, players: crowd(4) }));
+  h.ws().recv(state('playing', { startAt: Date.now() - 300, players: crowd(5) }));
+  assert.deepEqual([many[0], many.at(-1)], [false, true]);
 });
 
 test('每局几个词：房主在大厅里能选（5、10、20、30 里比题库少的加“全部”），点了发 per；别人只看到“每局 N 个词（从 M 个里抽）”', async () => {
@@ -471,4 +536,67 @@ test('名次表：在一行上按回车展开、再按收起', async () => {
   assert.match(h.element('#bt-board').innerHTML, /ch-wrong/, '别的键不管');
   h.element('#bt-board').handlers.keydown(key(' '));
   assert.doesNotMatch(h.element('#bt-board').innerHTML, /ch-wrong/);
+});
+
+test('从后台回来：连接看着还在就问一声，3 秒没回音马上重连；有回音就不动；已经断了的直接重连', async () => {
+  const h = harness({ search: '?room=K7M2QX', info: { joined: true } });
+  await h.flush();
+  const first = h.ws();
+  first.open();
+  first.recv(state('lobby'));
+  const pings = () => first.sent.filter((m) => m === 'ping').length;
+  const later = (ms) => { for (const k of ['lastMsgAt', 'askedAt', 'wakeAt']) if (h.BT[k]) h.BT[k] -= ms; h.battleAlive(); };
+  h.battleAwake();
+  assert.equal(pings(), 1, '不等下一次心跳，马上问');
+  assert.equal(first.of('sync').length > 0, true, '顺便重新对时');
+  later(1500);
+  first.recv('pong');
+  later(2500);
+  assert.equal(h.sockets.length, 1, '有回音：连接是好的');
+
+  h.battleAwake();
+  first.recv(state('lobby')); // 切到后台前就在路上的消息，不能当成回音
+  later(2000);
+  assert.equal(h.sockets.length, 1);
+  later(1100);
+  assert.equal(h.sockets.length, 2, '3 秒没有回音：重连，不用等 35 秒');
+  assert.equal(first.closed, true);
+  h.ws().open();
+  later(3500);
+  assert.equal(h.sockets.length, 2, '新连接不会接着按 3 秒算');
+
+  h.ws().readyState = 3;
+  h.battleAwake();
+  assert.equal(h.sockets.length, 3, '已经断了的直接重连');
+});
+
+test('大厅规则：房主默认收成一行摘要和“修改”，点开才展开，改完摘要跟着变，新一局收起', async () => {
+  const h = harness({ search: '?room=K7M2QX', info: { joined: true } });
+  await h.flush();
+  h.ws().open();
+  const src = { type: 'list', id: 'ecdict-cet4', name: '四级 · 考试大纲', seed: 1, cursor: 0, stale: false };
+  const host = (o = {}) => state('lobby', { title: '四级 · 考试大纲', count: 20, pool: 20, src,
+    players: [player({ name: '小王', me: true, host: true })], me: mine({ host: true }), ...o });
+  h.ws().recv(host());
+  assert.equal(h.element('#bt-per').hidden, false);
+  assert.equal(h.element('#bt-per-sum').textContent, '规则：竞速 · 四级 · 20 词');
+  assert.equal(h.element('#bt-per-edit').textContent, '修改');
+  assert.equal(h.element('#bt-per-body').hidden, true, '默认收起');
+
+  h.element('#bt-per-edit').handlers.click();
+  assert.equal(h.element('#bt-per-body').hidden, false, '点修改展开');
+  assert.equal(h.element('#bt-per-edit').textContent, '收起');
+
+  h.ws().recv(host({ mode: 'timed', secs: 90, count: 100, pool: 100 }));
+  assert.equal(h.element('#bt-per-sum').textContent, '规则：限时 90 秒 · 四级');
+  assert.equal(h.element('#bt-per-body').hidden, false, '改规则时保持展开');
+
+  h.element('#bt-per-edit').handlers.click();
+  assert.equal(h.element('#bt-per-body').hidden, true);
+  assert.equal(h.element('#bt-per-edit').textContent, '修改');
+
+  h.element('#bt-per-edit').handlers.click();
+  assert.equal(h.element('#bt-per-body').hidden, false);
+  h.ws().recv(host({ round: 2 }));
+  assert.equal(h.element('#bt-per-body').hidden, true, '新一局回到默认收起');
 });

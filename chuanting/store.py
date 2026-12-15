@@ -441,9 +441,20 @@ def import_backup(data: dict) -> dict:
     if not isinstance(data, dict) or data.get("format") != "chuanting-backup/1":
         raise ValueError("不是川听的学习记录文件")
     added = updated = 0
+    # 一个词不能既在生词本里又是“已会”：两边不一样时，后发生的算数（标已会的时间、加进生词本的时间谁晚听谁的）
+    known = {r["key"]: r["added"] or 0 for r in q("SELECT key, added FROM known")}
+    had = set(known)
+    for k in data.get("known", []):
+        if k.get("key"):
+            known[k["key"]] = max(known.get(k["key"], 0), k.get("added") or time.time())
+    in_book = {r["key"]: r["added"] or 0 for r in q("SELECT key, added FROM items")}
+    for src in data.get("items", []):
+        if src.get("key"):
+            in_book[src["key"]] = max(in_book.get(src["key"], 0), src.get("added") or 0)
+    known = {k: at for k, at in known.items() if k not in in_book or at >= in_book[k]}
     for src in data.get("items", []):
         key = src.get("key")
-        if not key:
+        if not key or key in known:
             continue
         it = get_item(key)
         if not it:
@@ -469,9 +480,14 @@ def import_backup(data: dict) -> dict:
                    (key, c["sentence"], json.dumps(c.get("answer", []), ensure_ascii=False), c.get("hint", ""), c.get("note", ""),
                     c.get("source", ""), c.get("used", 0), time.time()))
                 have.add(c["sentence"])
-    for k in data.get("known", []):
-        if k.get("key"):
-            tx("INSERT OR IGNORE INTO known VALUES(?,?)", (k["key"], k.get("added") or time.time()))
+    for key in had - set(known):
+        tx("DELETE FROM known WHERE key=?", (key,))  # 标过已会、后来又加回生词本的
+    for key, at in known.items():
+        if key not in had:
+            tx("INSERT OR IGNORE INTO known VALUES(?,?)", (key, at))
+        if key in in_book:
+            tx("DELETE FROM items WHERE key=?", (key,))
+            tx("DELETE FROM group_items WHERE key=?", (key,))
     seen = {(r["day"], r["key"], r["at"]) for r in q("SELECT day, key, at FROM log")}
     logs = 0
     for l in data.get("log", []):

@@ -103,7 +103,8 @@ test('限时：顶上显示第几个和还剩多久；拼一个报一个（不�
   assert.match(h.element('#count').textContent, /^第 1 个 · 还剩 0:4[12]$/);
   h.type('apple');
   const w = plain(h.ws().of('word').at(-1));
-  assert.deepEqual([w.i, w.ok, w.ms], [0, true, undefined]);
+  assert.deepEqual([w.i, w.ok], [0, true]);
+  assert.ok(w.ms >= 0 && w.ms < 3000, `带上这个词用了多久：${w.ms} ms`);
   assert.doesNotMatch(h.element('#race-list').innerHTML, /sb__bar/, '题库全拿来，进度条没意义');
   assert.equal(h.element('#race-note').hidden, true);
   await h.flush();

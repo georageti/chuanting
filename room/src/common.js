@@ -41,21 +41,27 @@ export function cleanPhonetic(raw) {
   return [...s].slice(0, LIMITS.phonetic).join('');
 }
 
-/** 出题的词：只收单词和词组（最多 6 个词），去重，释义截短；音标可选（揭晓答案时显示，没有就不带这个字段） */
+/**
+ * 出题的词：只收单词和词组（最多 6 个词），去重，释义截短；音标可选（揭晓答案时显示，没有就不带这个字段）。
+ * 不能出题的（整句、带斜杠括号这类符号的、太长的）跳过，不因为一个词让整个房间开不了；一个能用的都没有才报错。
+ * 网页那边按同样的规则先筛过（web/room.js 的 battleWordOk），这里是兜底
+ */
 export function cleanWords(raw) {
   if (!Array.isArray(raw) || !raw.length) bad('至少要有 1 个词');
   if (raw.length > LIMITS.words) bad(`一局最多 ${LIMITS.words} 个词`);
   const out = [], seen = new Set();
+  let why = '';
   for (const w of raw) {
     const key = String(w?.key ?? '').replace(/\s+/g, ' ').trim();
-    if (!key || [...key].length > LIMITS.key || !KEY_RE.test(key) || key.split(' ').length > 6) bad(`“${key.slice(0, 20)}”不能用来出题`);
-    if (w?.kind === 'sentence') bad('对战不收整句');
+    if (!key || [...key].length > LIMITS.key || !KEY_RE.test(key) || key.split(' ').length > 6) { why ||= `“${key.slice(0, 20)}”不能用来出题`; continue; }
+    if (w?.kind === 'sentence') { why ||= '对战不收整句'; continue; }
     const low = key.toLowerCase().replace(/’/g, "'");
     if (seen.has(low)) continue;
     seen.add(low);
     const phonetic = cleanPhonetic(w?.phonetic);
     out.push({ key, kind: key.includes(' ') ? 'phrase' : 'word', meaning: cleanText(w?.meaning, LIMITS.meaning), ...(phonetic ? { phonetic } : {}) });
   }
+  if (!out.length) bad(why);
   return out;
 }
 

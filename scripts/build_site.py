@@ -1,6 +1,6 @@
 """拼出手机网页版（纯静态网站）：dist/site/，可以直接放到 GitHub Pages 等静态托管上。
 
-界面和 Mac 版共用 web/（index.html、app.css、app.js、typer.js、room.js、battle.js、字体、图标、对战词库 wordlists/），只是：
+界面和 Mac 版共用 web/（index.html、app.css、app.js、typer.js、touch.js、room.js、battle.js、字体、图标、对战词库 wordlists/），只是：
 - <html> 加上 class="mobile-web"（隐藏 Mac 专用的功能，显示手机专用的）
 - 在 app.js 之前声明“本地模式”，之后加载 mobile/boot.js（浏览器里的本地接口）
 - 加上 PWA 清单、苹果主屏幕图标，以及 no-referrer（在线朗读接口要求不带来源网址）
@@ -38,7 +38,7 @@ window.__ctFail = (why) => {
     + 'background:#fff3f3;color:#8a1c14;font:15px/1.5 system-ui;display:flex;gap:12px;align-items:center;justify-content:space-between">'
     + '<span>' + why + '</span><button onclick="location.reload()" style="border:0;border-radius:8px;padding:8px 14px;background:#1f6b3a;color:#fff;font:inherit;white-space:nowrap;flex:none">重新加载</button></div>');
 };
-// 从对战链接（?room=）打开时不等词典，词典慢慢下也不提示
+// 从对战链接（?room=）打开时不提示：这时多半已经在比赛了
 if (!/[?&]room=/.test(location.search)) setTimeout(() => window.__ctFail('川听加载得有点慢，可能是网络不好。'), 30000);
 </script>
 """
@@ -59,7 +59,7 @@ def main() -> None:
     if OUT.exists():
         shutil.rmtree(OUT)
     OUT.mkdir(parents=True)
-    for name in ("app.css", "app.js", "typer.js", "room.js", "battle.js"):
+    for name in ("app.css", "app.js", "typer.js", "touch.js", "room.js", "battle.js"):
         shutil.copy2(web / name, OUT / name)
     for d in ("fonts", "icons", "wordlists"):
         shutil.copytree(web / d, OUT / d)
@@ -71,7 +71,7 @@ def main() -> None:
     html = (web / "index.html").read_text(encoding="utf-8")
     html = html.replace('<html lang="zh-CN"', '<html lang="zh-CN" class="mobile-web"', 1)
     html = html.replace('<link rel="stylesheet" href="fonts/fonts.css">', HEAD_EXTRA + '<link rel="stylesheet" href="fonts/fonts.css">', 1)
-    assert all(f'<script src="{n}"></script>' in html for n in ("typer.js", "app.js", "room.js", "battle.js"))
+    assert all(f'<script src="{n}"></script>' in html for n in ("typer.js", "touch.js", "app.js", "room.js", "battle.js"))
     html = html.replace('<script src="app.js"></script>', BEFORE_APP + '<script src="app.js"></script>' + AFTER_APP, 1)
     (OUT / "index.html").write_text(html, encoding="utf-8")
 
@@ -83,12 +83,12 @@ def main() -> None:
     version = h.hexdigest()[:12]
 
     # 给页面引用的文件和脚本之间的 import 盖上版本号
-    for ref in ('href="app.css"', 'src="typer.js"', 'src="app.js"', 'src="room.js"', 'src="battle.js"'):
+    for ref in ('href="app.css"', 'src="typer.js"', 'src="touch.js"', 'src="app.js"', 'src="room.js"', 'src="battle.js"'):
         assert html.count(ref) == 1, ref
         html = html.replace(ref, f'{ref[:-1]}?v={version}"')
     html = html.replace("__V__", version)
     (OUT / "index.html").write_text(html, encoding="utf-8")
-    versioned = ["app.css", "app.js", "typer.js", "room.js", "battle.js", "boot.js"]
+    versioned = ["app.css", "app.js", "typer.js", "touch.js", "room.js", "battle.js", "boot.js"]
     for f in [OUT / "boot.js", *sorted((OUT / "lib").glob("*.js"))]:
         text, _ = stamp_modules(f.read_text(encoding="utf-8"), version)
         f.write_text(text, encoding="utf-8")
@@ -98,7 +98,9 @@ def main() -> None:
 
     sw = (mobile / "sw.js").read_text(encoding="utf-8").replace("__VERSION__", version)
     assert "/*__VERSIONED__*/" in sw
-    sw = sw.replace("/*__VERSIONED__*/", ", ".join(f"'{v}?v={version}'" for v in versioned))
+    # 图标、字体也先存好：它们是用到才下载的，不存的话断网后没打开过的页面上图标是空白
+    assets = [f.relative_to(OUT).as_posix() for d in ("icons", "fonts") for f in sorted((OUT / d).rglob("*")) if f.suffix in (".svg", ".css", ".woff2")]
+    sw = sw.replace("/*__VERSIONED__*/", ", ".join([f"'{v}?v={version}'" for v in versioned] + [f"'{a}'" for a in assets]))
     (OUT / "sw.js").write_text(sw, encoding="utf-8")
     (OUT / ".nojekyll").write_text("", encoding="utf-8")
     size = sum(p.stat().st_size for p in OUT.rglob("*") if p.is_file())

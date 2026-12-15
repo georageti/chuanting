@@ -28,6 +28,8 @@ test('出题的词：去重、判断词组、截短释义，不收整句和奇�
   assert.throws(() => C.cleanWords([{ key: 'Hello there.', kind: 'sentence' }]), C.BadRequest);
   assert.throws(() => C.cleanWords([{ key: '<script>' }]), /不能用来出题/);
   assert.throws(() => C.cleanWords([{ key: 'one two three four five six seven' }]), /不能用来出题/);
+  assert.deepEqual(C.cleanWords([{ key: 'and/or' }, { key: 'apple' }, { key: '(be) keen on' }, { key: 'It is fine.', kind: 'sentence' }]).map((w) => w.key), ['apple'],
+    '一个词不合规只跳过它，房间照样开');
 });
 
 test('出题的词可以带音标：去斜杠方括号、截短，没有就不带', () => {

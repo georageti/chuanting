@@ -1,7 +1,7 @@
 // node --test tests/typer.test.js —— 纯单词模式的拼写器（web/typer.js），不需要浏览器
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { WordTyper } = require('../web/typer.js');
+const { WordTyper, TypeInput } = require('../web/typer.js');
 
 const type = (t, s) => [...s].map((c) => t.input(c));
 
@@ -74,4 +74,30 @@ test('看答案以后照着打：打错不计数、不重打，打完算拼完',
   assert.equal(t.mistakes, 3);
   assert.equal(type(t, 'ewup').at(-1), 'done');
   assert.equal(t.input('x'), 'idle');
+});
+
+test('手机拼音键盘：从没上屏的字母里取新增的；按退格不提示换键盘；拼完一个词把没上屏的收掉，键盘不收', async () => {
+  const on = {}, got = [], focus = [];
+  let ime = 0;
+  const el = { value: '', addEventListener: (t, f) => { on[t] = f; }, focus() { global.document.activeElement = el; focus.push('input'); } };
+  global.document = { activeElement: el };
+  global.TOUCH = true;
+  global.Keyboard = { hold() { global.document.activeElement = null; focus.push('keeper'); on.compositionend(); } };
+  TypeInput.attach(el, { onChar: (c) => got.push(c), onIME: () => { ime++; } });
+  const type = (data) => on.input({ data, isComposing: true });
+  on.compositionstart();
+  type('t'); type('te'); type('tex'); type('te'); type('tel');
+  assert.deepEqual(got, ['t', 'e', 'x', 'l']);
+  assert.equal(ime, 0, '退格不算切错键盘');
+  type('特');
+  assert.equal(ime, 1, '选了汉字才提示');
+  TypeInput.settle();
+  await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(focus, ['keeper', 'input'], '焦点换出去再换回来');
+  assert.equal(TypeInput.composing, false);
+  assert.equal(el.value, '');
+  TypeInput.settle(); // 英文键盘没有没上屏的字母：不动焦点
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(focus.length, 2);
+  delete global.document; delete global.TOUCH; delete global.Keyboard;
 });

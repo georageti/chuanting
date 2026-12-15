@@ -143,10 +143,16 @@ const Audio_ = {
       const a = LOCAL ? window.CHUANTING.sharedAudio(url) : new Audio(url);
       if (LOCAL && url.includes('#slow')) a.playbackRate = 0.8;
       this.current = a;
-      a.onplaying = () => onStart?.();
+      // 手机网页版：信号差时在线朗读可能既不出声也不报错，等太久就当它连不上
+      const stall = LOCAL ? setTimeout(() => { if (token === this.token) a.pause(); fail(); }, 8000) : 0;
+      a.onplaying = () => { clearTimeout(stall); onStart?.(); };
       a.onended = resolve;
+      let failed = false;
       // 被重听或换卡打断不算错误
       const fail = (e) => {
+        clearTimeout(stall);
+        if (failed) return; // onerror 和 play() 会各报一次
+        failed = true;
         if (token !== this.token || e?.name === 'AbortError') return resolve();
         // 手机网页版：在线朗读连不上时，改用手机自带的朗读
         if (LOCAL && window.CHUANTING.fallbackSpeech) return window.CHUANTING.fallbackSpeech(url, () => token !== this.token, onStart).then(resolve, reject);
@@ -222,7 +228,9 @@ async function loadHome() {
   // 纯单词模式不练整句，这几个数也不算整句（旧版服务没有 wordbook，按 items 算）
   const book = s.wordbook ?? s.items, sentences = book - s.items;
   $('#today-split').textContent = s.items ? `复习 ${s.due} 个 · 新词 ${newToday} 个 · 今天已练 ${s.today} 次`
-    : book ? '生词本里都是整句，纯单词模式没有可练的，切到“语境句”试试。' : '生词本还是空的，先去“文档”扫描一篇文章。';
+    : book ? '生词本里都是整句，纯单词模式没有可练的，切到“语境句”试试。' : '生词本还是空的。先从一段英文里挑生词；想直接玩，用下面的“开对战房间”，词库是现成的。';
+  $('#start-mix').hidden = !book;
+  $('#start-empty').hidden = !!book; // 没有词可练时，主按钮带去加词，不让人点了只看到“没有可练的词”
   $('#home-sub').textContent = !book ? ''
     : sentences > 0 && s.drill === 'word' ? `生词本 ${book} 个，纯单词练其中 ${s.items} 个（整句不算），已掌握 ${s.mastered} 个。`
     : `生词本 ${book} 个，已掌握 ${s.mastered} 个。`;
@@ -234,7 +242,6 @@ async function loadHome() {
 }
 
 // 练法：语境句（听挖空句，整词输入）/ 纯单词（只读词本身，照川打逐个字母拼）。记在本机。
-const TOUCH = matchMedia('(hover: none) and (pointer: coarse)').matches;
 let DRILL = 'context';
 try { if (localStorage.getItem('chuanting.drill') === 'word') DRILL = 'word'; } catch { /* 无痕模式 */ }
 function setDrill(d) {
@@ -244,7 +251,7 @@ function setDrill(d) {
   $('#home-hint').innerHTML = DRILL === 'word'
     ? (TOUCH ? '只读单词本身，一个字母一个字母地拼；打错一个字母，这个词重打。请用英文键盘。'
       : '只读单词本身，一个字母一个字母地拼；打错一个字母，这个词重打。<kbd>Tab</kbd> 偷看，<kbd>Esc</kbd> 重听。')
-    : '听到“嘀”的地方就是要填的词。<kbd>Enter</kbd> 提交，<kbd>Esc</kbd> 重听。';
+    : TOUCH ? '听到“嘀”的地方就是要填的词。' : '听到“嘀”的地方就是要填的词。<kbd>Enter</kbd> 提交，<kbd>Esc</kbd> 重听。';
 }
 $$('#drill-seg button').forEach((b) => b.addEventListener('click', () => {
   const was = DRILL;
@@ -253,6 +260,7 @@ $$('#drill-seg button').forEach((b) => b.addEventListener('click', () => {
 }));
 setDrill(DRILL);
 
+$('#start-empty').addEventListener('click', () => showTab('docs'));
 $$('#practice-home [data-mode]').forEach((b) => b.addEventListener('click', () => startSession(b.dataset.mode)));
 $('#session-size').addEventListener('change', async (e) => {
   try {
@@ -302,6 +310,7 @@ async function prepareThrough(index, token) {
 async function startSession(mode, keys, drill = DRILL) {
   if (P.busy) return;
   P.busy = true;
+  Keyboard.hold(); // 趁着这一下点按把手机键盘叫出来，题目准备好了再交给拼写框
   const token = ++P.token;
   loading(true, '正在安排本轮练习…');
   try {
@@ -327,6 +336,7 @@ async function startSession(mode, keys, drill = DRILL) {
     toast(e.message);
   } finally {
     if (token === P.token) { P.busy = false; loading(false); }
+    if ($('#practice-run').hidden) Keyboard.release(); // 没开始成
   }
 }
 
@@ -338,7 +348,7 @@ function showCard() {
   void card.offsetWidth;
   card.classList.add('swap');
   const word = P.drill === 'word';
-  P.cur = { card: c, mistakes: 0, peeked: false, hinted: false, done: false,
+  P.cur = { card: c, mistakes: 0, peeked: false, hinted: false, done: false, shownAt: Date.now(),
     typer: word ? new WordTyper(c.key, { phrase: c.kind !== 'word' }) : null };
   $('#bar').style.width = `${(P.results.length / P.total) * 100}%`;
   $('#count').textContent = P.battle ? battleCount()
@@ -363,6 +373,7 @@ function showCard() {
   $('#give-up').innerHTML = `${P.battle ? '跳过这个词' : '不会，看答案'} <kbd>⇧</kbd><kbd>↵</kbd>`;
   if (P.battle) battleCells(BT.st?.me?.id); // 积分条上自己的字母格换成这个词的（不然一直亮着上一个词）
   $('#answer-form').hidden = word;
+  $('#answer-form').classList.toggle('is-sentence', isSentence);
   $('#typer-box').hidden = !word;
   $('#ime-tip').hidden = true;
   if (word) return showWordCard(c);
@@ -384,7 +395,8 @@ function showCard() {
   $('#feedback').innerHTML = '';
   $('#reveal').hidden = true;
   $('#give-up-row').hidden = false;
-  $('#answer').focus();
+  $('#answer').focus({ preventScroll: TOUCH });
+  Keyboard.show($('#answer-form'));
   Audio_.playCloze(c);
   const next = P.cards[P.i + 1];
   if (next) Audio_.prefetch(next);
@@ -407,9 +419,16 @@ function showWordCard(c) {
   $('#feedback').innerHTML = '';
   $('#reveal').hidden = true;
   $('#give-up-row').hidden = false;
+  // 字母格的大小按最长的那个词算，手机上长单词也排在一行里
+  // --all 是整条有多宽（词与词之间的空隙约等于一个字母）：手机上短词组也尽量排在一行里
+  const lens = P.cur.typer.tokens.map((t) => (t.ph ? 3 : t.chars.length));
+  $('#typer').style?.setProperty?.('--n', Math.max(1, ...P.cur.typer.tokens.filter((t) => !t.ph).map((t) => t.chars.length)));
+  $('#typer').style?.setProperty?.('--all', Math.max(1, lens.reduce((a, b) => a + b + 1, -1)));
   renderTyper();
   TypeInput.focus();
   updateTapTip();
+  Keyboard.show($('#typer-box'));
+  setTimeout(updateTapTip, 900, true);
   Audio_.playCloze(c);
   const next = P.cards[P.i + 1];
   if (next) Audio_.prefetch(next);
@@ -436,6 +455,7 @@ function typeChar(ch) {
   if (P.battle && !copying) { P.battle.keyTotal++; if (r !== 'wrong') P.battle.keyOk++; }
   if (P.battle && !copying) battleTyping(r === 'wrong'); // 打字进度给对手看（只有第几个字母、对没对，不带字母；照着答案打的不算）
   $('#ime-tip').hidden = true;
+  if (!st.typed) { st.typed = true; updateTapTip(); }
   if (r === 'wrong') {
     // 红字闪 0.3 秒，期间不收键，免得接着打的字母落到重打的位置上；照着打的时候不重打，也就不用停
     st.locked = !st.typer.revealed;
@@ -451,7 +471,7 @@ function typeChar(ch) {
     return;
   }
   renderTyper();
-  if (r === 'done') finish(!st.typer.revealed);
+  if (r === 'done') { finish(!st.typer.revealed); TypeInput.settle(); }
 }
 
 function revealTyper(st, msg) {
@@ -472,17 +492,35 @@ function peekTyper() {
   TypeInput.focus();
 }
 
-function updateTapTip() {
-  $('#tap-tip').hidden = !(TOUCH && P.drill === 'word' && P.cur && !P.cur.done && !TypeInput.focused && !$('#practice-run').hidden);
+// 提示“点字母格弹出键盘”：拼写框没有焦点时；或者有焦点、但过了一会儿键盘还没出来（iPhone 不让网页自己弹键盘）。
+// waited：已经等过键盘弹出的时间了
+function updateTapTip(waited) {
+  const st = P.cur;
+  const need = !TypeInput.focused || (waited === true && Keyboard.open === false && !st?.typed);
+  $('#tap-tip').hidden = !(TOUCH && P.drill === 'word' && st && !st.done && need && !$('#practice-run').hidden);
+}
+// 键盘弹出、收起时：提示跟着变；正在拼的字母格（或者答完以后的“下一个”）要露在键盘上面
+Keyboard.changed = (open) => {
+  if ($('#practice-run').hidden) return;
+  updateTapTip(!open);
+  if (open) Keyboard.show(typingSpot());
+};
+/** 键盘开着时必须看得见的那一块 */
+function typingSpot() {
+  if (P.cur?.done) return $('#reveal'); // 不看“下一个”：它贴在可见区域的底边，永远露着
+  return P.drill === 'word' ? $('#typer-box') : $('#answer-form');
 }
 
 const IME_TIP = TOUCH ? '没识别到字母：请切换到英文键盘（点键盘上的“中/英”或地球键），再接着拼。'
   : '检测到中文输入法：请切换成英文输入（按 Shift 或 Ctrl+空格），再接着拼。';
 TypeInput.attach($('#type-input'), { onChar: typeChar, onIME: () => { $('#ime-tip').textContent = IME_TIP; $('#ime-tip').hidden = false; } });
-$('#type-input').addEventListener('focus', updateTapTip);
-$('#type-input').addEventListener('blur', updateTapTip);
+$('#type-input').addEventListener('focus', () => updateTapTip());
+$('#type-input').addEventListener('blur', () => updateTapTip());
 // 手机上点“重听”“偷看”这些按钮时别让输入框失焦，不然键盘会收起来
-$('#card').addEventListener('mousedown', (e) => { if (P.drill === 'word' && TypeInput.focused && e.target.closest('button')) e.preventDefault(); });
+$('#card').addEventListener('mousedown', (e) => {
+  const typing = P.drill === 'word' ? TypeInput.focused : !P.cur?.done && document.activeElement === $('#answer') && !e.target.closest('#answer-form');
+  if (typing && e.target.closest('button')) e.preventDefault();
+});
 $('#peek').addEventListener('click', peekTyper);
 
 function growAnswer() {
@@ -490,7 +528,14 @@ function growAnswer() {
   a.style.height = 'auto';
   a.style.height = a.scrollHeight + 2 + 'px';
 }
-$('#answer').addEventListener('input', growAnswer);
+$('#answer').addEventListener('input', (e) => {
+  // 有的安卓键盘按“前往”时不给回车键，只往框里塞一个换行：当作提交
+  if (TOUCH && /\n/.test(e.target.value) && /^insert(LineBreak|Paragraph)$/.test(e.inputType || '')) {
+    e.target.value = e.target.value.replace(/\s*\n\s*/g, ' ').trim();
+    checkAnswer();
+  }
+  growAnswer();
+});
 $('#answer').addEventListener('keydown', (e) => {
   if (e.key !== 'Enter' || e.isComposing) return;
   e.preventDefault();
@@ -562,7 +607,11 @@ function checkAnswer() {
   }
   $('#feedback').innerHTML = `<span class="bad">不对，再听一遍（还能试 ${3 - st.mistakes} 次）</span>` + detail;
   Audio_.playCloze(st.card);
+  // 拼音键盘里还没上屏的字母选不中，接着打会连在后面：手机上先换一下焦点让它上屏，再全选
+  if (TOUCH) { Keyboard.hold(); inp.focus({ preventScroll: true }); }
   inp.select();
+  // iPhone 换完焦点会把光标挪到末尾，等它挪完再选一次
+  if (TOUCH) setTimeout(() => { if (P.cur === st && !st.done) inp.setSelectionRange?.(0, inp.value.length); }, 60);
 }
 
 async function finish(correct) {
@@ -626,7 +675,7 @@ async function finish(correct) {
   } finally {
     st.saving = false;
     // 纯单词：焦点留在拼写框，手机键盘不收起，回车就是下一个
-    if (token === P.token) { $('#next').disabled = false; $('#known-btn').disabled = !st.saved; if (word) TypeInput.focus(); else $('#next').focus(); }
+    if (token === P.token) { $('#next').disabled = false; $('#known-btn').disabled = !st.saved; if (word) TypeInput.focus(); else $('#next').focus(); Keyboard.show(typingSpot()); }
   }
   if (token === P.token) Audio_.say(word ? c.spoken_key || c.key : c.sentence);
 }
@@ -637,6 +686,7 @@ async function nextCard() {
   if (!P.cur.saved) return finish(P.cur.correct);
   const token = P.token;
   P.busy = true;
+  if (P.drill !== 'word') Keyboard.hold(); // 看答案时键盘收起了，点“下一个”时重新叫出来
   $('#next').disabled = true;
   Audio_.stop();
   try {
@@ -646,7 +696,7 @@ async function nextCard() {
     P.i = next;
     if (P.i >= P.cards.length) showDone(); else showCard();
   } catch (e) {
-    if (token === P.token) { $('#next').textContent = '重试加载下一批'; toast(e.message); }
+    if (token === P.token) { $('#next').textContent = '重试加载下一批'; toast(e.message); Keyboard.release(); }
   } finally {
     if (token === P.token) { P.busy = false; loading(false); $('#next').disabled = false; }
   }
@@ -662,6 +712,7 @@ function showDone() {
   $('#practice-done h1').textContent = P.skipped.length ? '本轮练习已结束' : '这一轮练完了';
   document.body.classList.remove('is-focus', 'is-word');
   TypeInput.blur();
+  Keyboard.release();
   const right = P.results.filter((r) => r.grade === 3).length;
   const wrong = P.results.filter((r) => r.grade === 1);
   $('#done-summary').innerHTML = `<p>本轮计划 <b>${P.total}</b> 个，实际练了 <b>${P.results.length}</b> 个，一次拼对 <b>${right}</b> 个。</p>` +
@@ -684,6 +735,7 @@ $('#quit').addEventListener('click', () => {
   P.token++; P.busy = false; P.cur = null; loading(false); Audio_.stop();
   document.body.classList.remove('is-focus', 'is-word');
   TypeInput.blur();
+  Keyboard.release();
   $('#practice-run').hidden = true; $('#practice-home').hidden = false; loadHome();
 });
 $('#again').addEventListener('click', () => startSession('all', REDO.keys, REDO.drill));
@@ -708,6 +760,7 @@ $('#known-btn').addEventListener('click', async () => {
   if (!c || P.busy || !P.cur.saved) return;
   const token = P.token;
   P.busy = true;
+  if (P.drill !== 'word') Keyboard.hold();
   try {
     await api('/api/known', { json: { key: c.key, on: true } });
     if (token !== P.token) return;
@@ -760,10 +813,11 @@ async function loadDocs() {
   $('#doc-view').hidden = true;
   $('#doc-home').hidden = false;
   const list = await api('/api/docs');
+  $('#doc-new').hidden = !!list.length;
   $('#doc-list').innerHTML = list.length
     ? list.map((d) => `<div class="row doc-row" data-id="${d.id}"><img src="icons/${fileIcon(d.filename)}.svg" alt="" width="24" height="24">
         <span class="t">${esc(d.title)}</span>
-        <span class="muted">${new Date(d.created * 1000).toLocaleDateString()} · ${d.chars.toLocaleString()} 字符</span>
+        <span class="muted doc-row__meta">${new Date(d.created * 1000).toLocaleDateString()} · ${d.chars.toLocaleString()} 字符</span>
         <button class="text-btn open">查看</button><button class="text-btn danger del">删除</button></div>`).join('')
     : '<div class="empty-row">还没有扫描过文档。</div>';
   $$('#doc-list .open').forEach((b) => b.addEventListener('click', () => openDoc(+b.closest('[data-id]').dataset.id)));
@@ -797,6 +851,13 @@ $('#file').addEventListener('change', () => {
   scan(fd);
   $('#file').value = '';
 });
+// 第一次用、手边没有英文时拿来试的短文（自己写的）
+const SAMPLE_TEXT = `Last spring, Mia was reluctant to give up her comfortable office job, but she had always dreamed of running a small bakery by the harbour.
+
+She rented a shabby corner shop, scrubbed the dusty shelves and put up with weeks of noisy renovation. On the opening morning, the aroma of fresh cinnamon bread drifted down the street, and curious neighbours lined up outside.
+
+Business was sluggish at first. Instead of losing heart, she came up with a clever idea: anyone who returned a paper bag could exchange it for a free biscuit. Word spread quickly, and by autumn the bakery was thriving.`;
+$('#sample').addEventListener('click', () => { $('#paste').value = SAMPLE_TEXT; toast('填好了，点“扫描生词”看看', 3000); });
 $('#scan').addEventListener('click', () => {
   const text = $('#paste').value.trim();
   if (!text) return toast('先粘贴一段英文，或者选择文件');
@@ -846,7 +907,8 @@ async function showDoc(doc, fresh) {
   const src = { ai: '已由 AI 逐句分析', mixed: '前半部分由 AI 逐句分析，其余用词典识别', dict: '没有经过 AI 分析，词组只用了词典匹配' }[doc.meta?.phrases || 'dict'];
   $('#doc-summary').textContent = `共识别 ${doc.totalWords} 个生词，按当前筛选显示 ${doc.cands.length} 个；另有 ${doc.totalPhrases} 个词组，在“逐句解析”里勾选。${src}。`;
   $('#rescan').hidden = doc.meta?.phrases === 'ai' && doc.total > 0;
-  if (fresh && doc.meta?.warnings?.length) toast(doc.meta.warnings.join('；'), 6000);
+  if (fresh && doc.meta?.warnings?.length) toast(doc.meta.warnings.map((w) => (/^没有用 AI 分析.*还没有填/.test(w)
+    ? '扫好了。没填 AI 的 Key，词组先用词典认，单词照样能练；想认出更多词组，再到“设置”里填。' : w)).join('；'), 6000);
   D.hasAnalysis = doc.hasAnalysis;
   if (fresh) setDocView('cands');
   renderCands();
@@ -907,8 +969,8 @@ async function renderSents() {
   Prefetch.start(sents.map((s) => s.text));
   D.picked = new Set();
   $('#pick-hint').textContent = D.hasAnalysis
-    ? '点下面的意群勾选，或者在句子里用鼠标划选任意文字，都能加入生词本。'
-    : '这篇文档没有经过 AI 分析，下面标出的是词典认出的词组，可以勾选；也可以在句子里划选任意文字加入生词本。填好 AI 的 Key 后点“用 AI 重新分析”，能看到翻译和更全的意群。';
+    ? `点下面的意群勾选，或者在句子里${TOUCH ? '长按选中' : '用鼠标划选'}任意文字，都能加入生词本。`
+    : `这篇文档没有经过 AI 分析，下面标出的是词典认出的词组，可以勾选；也可以在句子里${TOUCH ? '长按选中' : '划选'}任意文字加入生词本。填好 AI 的 Key 后点“用 AI 重新分析”，能看到翻译和更全的意群。`;
   const unitHtml = (u, si, ui) => '<button class="unit ' + (u.type === 'word' ? '' : 'unit--phrase') + '" data-pick="' + si + ':' + ui + '"'
     + (u.inList ? ' disabled' : ' aria-pressed="false"') + '><b>' + esc(u.form) + '</b><span>'
     + esc(u.meaning) + (u.type !== 'word' ? ' · ' + (PTYPE[u.type] || '词组') : '') + '</span></button>';
@@ -979,28 +1041,36 @@ $('#pick-add').addEventListener('click', async () => {
   } catch (e) { toast(e.message); }
 });
 
-// 划选任意文字：松开鼠标后在选区上方出现“加入生词本”
+// 划选任意文字：松开鼠标后在选区上方出现“加入生词本”。手机上是长按选中，选好停一下就出现，放在选区下面（上面是系统自己的“拷贝”菜单）
 const pop = $('#pick-pop');
 let popPick = null;
 function hidePop() { pop.hidden = true; popPick = null; }
-document.addEventListener('mouseup', (e) => {
-  if (e.target.closest('#pick-pop')) return;
-  setTimeout(() => {
-    const sel = getSelection();
-    const text = sel && !sel.isCollapsed ? sel.toString().replace(/\s+/g, ' ').trim() : '';
-    const p = sel && sel.anchorNode ? sel.anchorNode.parentElement?.closest('.sent__en p') : null;
-    const sameSentence = p && sel.focusNode && p.contains(sel.focusNode);
-    if (!text || !sameSentence || text.length > 80 || !/[A-Za-z]/.test(text)) return hidePop();
-    const sid = +p.closest('.sent').dataset.sid;
-    popPick = { sentence: D.sents[sid].text, text };
-    $('#pick-pop-text').textContent = '加入生词本：' + text;
-    const r = sel.getRangeAt(0).getBoundingClientRect();
-    pop.style.left = (r.left + r.width / 2 + scrollX) + 'px';
-    pop.style.top = (r.top + scrollY - 8) + 'px';
-    pop.hidden = false;
-  }, 0);
-});
-document.addEventListener('scroll', hidePop, { passive: true });
+function showPick() {
+  const sel = getSelection();
+  const text = sel && !sel.isCollapsed ? sel.toString().replace(/\s+/g, ' ').trim() : '';
+  const p = sel && sel.anchorNode ? sel.anchorNode.parentElement?.closest('.sent__en p') : null;
+  const sameSentence = p && sel.focusNode && p.contains(sel.focusNode);
+  if (!text || !sameSentence || text.length > 80 || !/[A-Za-z]/.test(text)) return hidePop();
+  const sid = +p.closest('.sent').dataset.sid;
+  popPick = { sentence: D.sents[sid].text, text };
+  $('#pick-pop-text').textContent = '加入生词本：' + text;
+  const r = sel.getRangeAt(0).getBoundingClientRect();
+  pop.hidden = false;
+  const half = pop.offsetWidth / 2 + 8, width = document.documentElement.clientWidth; // 别伸到屏幕外面
+  pop.style.left = (Math.max(half, Math.min(width - half, r.left + r.width / 2)) + scrollX) + 'px';
+  pop.style.top = (TOUCH ? r.bottom + scrollY + 28 + pop.offsetHeight : r.top + scrollY - 8) + 'px'; // 28：让开选区的拖动把手
+}
+if (TOUCH) {
+  let pickTimer = 0;
+  document.addEventListener('selectionchange', () => {
+    if ($('#view-sents').hidden) return;
+    clearTimeout(pickTimer);
+    pickTimer = setTimeout(showPick, 350); // 点“加入生词本”时选区会先消失，晚一点再收，免得点不到
+  });
+} else {
+  document.addEventListener('mouseup', (e) => { if (!e.target.closest('#pick-pop')) setTimeout(showPick, 0); });
+  document.addEventListener('scroll', hidePop, { passive: true });
+}
 pop.addEventListener('click', async () => {
   if (!popPick) return;
   const pick = popPick;
@@ -1508,13 +1578,14 @@ const patchOf = (p, v) => p.reduceRight((acc, k) => ({ [k]: acc }), v);
 async function loadSettings() {
   CFG = await api('/api/settings');
   $('#s-level').innerHTML = '<option value="none">不按等级</option>' + CFG.levels.map((l) => `<option value="${l.id}">${l.name}及更简单的词</option>`).join('');
-  for (const [id, p] of Object.entries(FIELDS)) $('#' + id).value = String(getPath(CFG, p) ?? '');
+  for (const [id, p] of Object.entries(FIELDS)) $('#' + id).value = String(getPath(CFG, p) ?? (id === 's-mtts' ? 'baidu-us' : '')); // 朗读来源没选过时，实际用的就是美音
   setProvider(CFG.ai.provider);
 }
 
 function setProvider(p) {
   $$('#s-provider button').forEach((b) => { b.classList.toggle('on', b.dataset.v === p); b.setAttribute('aria-checked', String(b.dataset.v === p)); });
   $$('.prov').forEach((el) => el.classList.toggle('on', el.dataset.p === p));
+  $$('[data-ai-only]').forEach((el) => { el.hidden = p === 'original'; }); // 不用 AI 时这些设置没有作用
 }
 
 async function save(patch) {
@@ -1550,19 +1621,19 @@ $('#quit-app').addEventListener('click', async () => {
     + '<p class="muted" style="margin-top:12px">可以关掉这个网页了。下次从程序坞或 Spotlight 打开“川听”。</p></main>';
 });
 
-// iPhone / iPad：声音要在第一次点按时“解锁”，之后程序里才能自动播放
+// iPhone / iPad：声音要在点按时“解锁”，之后程序里才能自动播放。
+// 手指按下那一刻不算点按，抬起（touchend）或 click 才算；滑动屏幕也可能解不开。所以每次点按都试，真的出过声了才不再试
 if (typeof document !== 'undefined' && document.addEventListener) {
-  const unlock = () => {
+  const TAPS = ['touchend', 'click', 'keydown'];
+  const unlock = async () => {
     try {
       Audio_.ctx = Audio_.ctx || new (window.AudioContext || window.webkitAudioContext)();
       if (Audio_.ctx.state === 'suspended') Audio_.ctx.resume();
     } catch { /* 不支持 WebAudio */ }
-    if (LOCAL) window.CHUANTING?.unlockAudio?.();
-    document.removeEventListener('pointerdown', unlock, true);
-    document.removeEventListener('touchend', unlock, true);
+    const ok = LOCAL ? await window.CHUANTING?.unlockAudio?.() : true; // boot.js 还没执行完时没有这个函数，留到下一次
+    if (ok && (!Audio_.ctx || Audio_.ctx.state === 'running')) TAPS.forEach((t) => document.removeEventListener(t, unlock, true));
   };
-  document.addEventListener('pointerdown', unlock, true);
-  document.addEventListener('touchend', unlock, true);
+  TAPS.forEach((t) => document.addEventListener(t, unlock, true));
 }
 
 // ---------- 学习记录导出 / 导入 ----------

@@ -140,6 +140,7 @@ const TypeInput = {
     if (this.composing || e.isComposing) {
       const text = e.data ?? this.el.value;
       const letters = text.replace(/[^A-Za-z0-9 '’‘.-]/g, '');
+      if (this.seen.startsWith(letters) && !TYPER_CJK.test(text)) { this.seen = letters; return; } // 按了退格：已经收下的字母不倒回去
       if (TYPER_CJK.test(text) || !letters.startsWith(this.seen)) { hd.onIME(); return; }
       for (const c of letters.slice(this.seen.length)) hd.onChar(c);
       this.seen = letters;
@@ -158,6 +159,21 @@ const TypeInput = {
   },
 
   blur() { this.el?.blur(); },
+
+  /**
+   * 手机上拼完一个词：把输入法里还没上屏的字母收掉。不收的话，拼音键盘的第一下回车只是确认候选，要按两下才到下一个词。
+   * 做法是焦点换到占位输入框再换回来，键盘不会收起来。
+   */
+  settle() {
+    if (!TOUCH || !this.composing) return;
+    setTimeout(() => {
+      if (!this.composing || !this.focused) return;
+      Keyboard.hold();
+      this.composing = false;
+      this.seen = '';
+      this.focus();
+    });
+  },
 
   get focused() { return !!this.el && document.activeElement === this.el; },
 };

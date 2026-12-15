@@ -25,6 +25,27 @@ app = FastAPI(title="川听", docs_url=None, redoc_url=None)
 UVICORN = None  # run.py 启动时放进 uvicorn.Server，用来正常退出
 
 
+LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
+
+
+def _host_of(netloc: str) -> str:
+    return re.sub(r":\d+$", "", netloc.strip().lower())
+
+
+@app.middleware("http")
+async def only_this_computer(request: Request, call_next):
+    """只接本机网页的请求。光监听 127.0.0.1 不够：在同一台电脑的浏览器里打开别的网站，那个网站也能往 127.0.0.1:8780 发请求
+    （花你的 AI 额度、改设置），或者把自己的域名指到 127.0.0.1 来读生词本。所以：
+    - 地址栏里的主机名（Host）必须是本机；
+    - 浏览器说是别的网站发来的（Origin）一律不接。"""
+    if _host_of(request.headers.get("host", "")) not in LOCAL_HOSTS:
+        return JSONResponse({"error": "只能在本机打开：http://127.0.0.1:8780"}, status_code=403)
+    origin = request.headers.get("origin")
+    if origin is not None and origin != f"{request.url.scheme}://{request.headers['host']}":
+        return JSONResponse({"error": "不接受别的网站发来的请求"}, status_code=403)
+    return await call_next(request)
+
+
 @app.middleware("http")
 async def revalidate_web_files(request, call_next):
     """网页文件每次都向服务器确认（本地 304 很快），更新界面后浏览器不会继续用旧的 app.css / app.js"""

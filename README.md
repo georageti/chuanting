@@ -12,7 +12,7 @@
 
 ## 手机网页版
 
-用手机浏览器打开 **[ting.chuanstudio.cn](https://ting.chuanstudio.cn/)**，不用装任何东西，国内不开 VPN 也能打开。iPhone 在 Safari 里点“分享 → 添加到主屏幕”，以后就像 App 一样打开；第一次打开会下载约 3MB 的词典，之后断网也能打开和练习。
+用手机浏览器打开 **[ting.chuanstudio.cn](https://ting.chuanstudio.cn/)**，不用装任何东西，国内不开 VPN 也能打开。iPhone 在 Safari 里点“分享 → 添加到主屏幕”，以后就像 App 一样打开；第一次打开后会在后台下载约 3MB 的词典（不耽误先用），下载完以后断网也能打开和练习。
 
 - 没有服务器：识别生词词组、生词本、练习、复习都在手机浏览器里跑，数据只存在这台手机上。
 - AI 逐句分析和编语境句：在「设置」里填自己的 DeepSeek（或 Claude）Key，手机直接调用接口。
@@ -33,7 +33,7 @@
 - 用完在网页「设置」最下面点“关闭川听”。
 - 在终端里启动：`.venv/bin/python run.py`（Windows：`.venv\Scripts\python.exe run.py`）。
 
-第一次用之前，到「设置」里填 DeepSeek 的 API Key（platform.deepseek.com 申请）。不填也能用：程序会直接把原文句子挖空来练。
+第一次用之前，到「设置」里填 DeepSeek 的 API Key（platform.deepseek.com 申请）。不填也能用：程序会直接把原文句子挖空来练。手边没有英文的话，「文档」页可以点“填入示例短文试试”。
 
 ## 怎么用
 
@@ -84,7 +84,7 @@
    - **每局几个词**：10、20、30、50、100，或者自己填（1–100）。限时和生存不用选：词库对战抽 100 个，生词本出题整个题库都拿来（拼得完、活得久就一直有词）。
    - 写个昵称，点“开房间”就进了房间，你是房主。一个房间最多 8 人，1 天后过期。
 2. **叫朋友**：点“复制邀请”发到微信群，或者用手机的系统分享。对方用手机浏览器打开链接（`ting.chuanstudio.cn/?room=房间码`）直接进房间，不用等词典下载；也可以在首页输入 6 位房间码。
-3. **大厅**：房主能换玩法、改限时几秒、改每局几个词；词库对战还能换词库，大家马上看到，下面写着这个玩法怎么计分。朋友进来先填名字，再点“准备好了”（顺便打开手机的声音）。房主看得到谁准备好了，人齐了点“开始对战”；没准备的人也会一起开始，开始以后就不能再进人。房主掉线 15 秒，房主自动交给最早进来的人。
+3. **大厅**：规则平时收成一行，点“修改”展开：房主能换玩法、改限时几秒、改每局几个词；词库对战还能换词库，大家马上看到，下面写着这个玩法怎么计分。朋友进来先填名字，再点“准备好了”（顺便打开手机的声音）。房主看得到谁准备好了，人齐了点“开始对战”；没准备的人也会一起开始，开始以后就不能再进人。点过“准备好了”的人刚切出去（15 秒内）时房主点了开始，名额还留着，切回来直接接着比。房主掉线 15 秒，房主自动交给最早进来的人。
 4. **比赛**：倒计时 3.5 秒（这段时间里先把前 3 个词的读音下载好），各端按和服务器对过的时钟同时起跑。和纯单词模式一样一个字母一个字母地拼，读音和中文释义照常给，揭晓时显示音标；不能偷看，拼不出来只能“跳过这个词”。
    屏幕上方是**积分条**：每人一种颜色、名字、分数，按积分排，名次变了平滑换位；每人一排小格子是他当前这个词打到第几个字母（绿格是打对的，打错闪红），只传“打到第几个、对没对”，看不到别人打的字母；竞速时底下还有一条细线是拼到第几个词；生存时每人有几颗小红心（还剩几条命），出局的人变淡。加分时飘出“+10”“+12 连对 ×3”。
    限时的顶上写着“第几个 · 还剩 0:42”，到点自己停（提示“时间到”），等 1.5 秒出名次。生存的自己没命了，到下一个词开始时回到房间页**看别人比**：还剩几个人、第几个词、还剩几秒，揭晓时显示这个词（拼写、音标、释义）和谁拼对了。
@@ -130,7 +130,7 @@ chuanting/   后端（FastAPI）
   srs.py       FSRS-5（与川打 srs.js 同一套公式和参数）
   store.py     SQLite 和设置
   server.py    接口
-web/         网页（原生 JS，支持深色模式）；typer.js 是纯单词模式的拼写器和手机输入框；room.js 是开房面板、词库抽词和房间码；battle.js 是实时对战
+web/         网页（原生 JS，支持深色模式）；typer.js 是纯单词模式的拼写器和手机输入框；touch.js 管手机上的键盘、返回键和防锁屏；room.js 是开房面板、词库抽词和房间码；battle.js 是实时对战
   fonts/       Funnel Display / Funnel Sans / DM Mono（本地，SIL OFL）
   icons/       taste-skill icons.mjs 下载的图标，来源见 icons-credits.json
   wordlists/   对战词库（scripts/build_wordlists.py 生成，出处和许可见 NOTICE.md）
@@ -139,21 +139,23 @@ scripts/build_wordlists.py  生成对战词库 web/wordlists/（要先有 data/d
 scripts/build_mobile_dict.py  生成手机版的精简词典 mobile/dict/，并从 Python 导出共享常量 mobile/lib/shared.js
 scripts/build_site.py   拼出手机网页版 dist/site/（推到 main 后 GitHub Actions 自动发布到 EdgeOne 正式地址和 Pages 旧地址）
 mobile/      手机网页版：boot.js 启动；lib/ 里是 Python 后端的 JS 移植（识别、AI、复习、本地接口）；vendor/ 是打包好的 Claude 官方 SDK
-tests/mobile/  手机版本地接口测试（node --test tests/mobile/，含分组、IndexedDB 升级、网站构建的版本号）、与 Python 版的识别对拍（node tests/mobile/parity.mjs）、
+tests/mobile/  手机版本地接口测试（node --test tests/mobile/，含分组、IndexedDB 升级、网站构建的版本号、词典后台下载、弱网和断网时的缓存、朗读卡住）、与 Python 版的识别对拍（node tests/mobile/parity.mjs）、
                Mac 和手机学习记录互导对拍（node tests/mobile/backup-parity.mjs）
 scripts/setup.sh        Mac 一键安装
 scripts/setup.ps1       Windows 一键安装（顺带建桌面、开始菜单快捷方式）
 scripts/build_mac_app.py  生成 Mac 快捷入口 川听.app
 scripts/make_ico.py     生成 Windows 图标 assets/chuanting.ico（在 Mac 上跑）
-tests/run_tests.py      自测（115 项；加 --tts 会联网测语音和 MP3）
+tests/run_tests.py      自测（119 项；加 --tts 会联网测语音和 MP3）。没下载完整词典时，先跑 python3 -I scripts/build_test_dict.py 拼一个测试用的
 tests/test_sessions.py  练习范围、随机顺序、词数设置、分批完整性、纯单词模式、分组和备份合并回归测试
 tests/session-flow.test.js  浏览器练习状态流回归（加载/保存重试、跨批次和结束统计、纯单词评分、再练一遍）
 tests/typer.test.js     纯单词拼写器（重打、占位符、偷看、照着打）
+tests/touch.test.js     手机专用：键盘弹出的判断、先聚焦占位输入框、系统返回键、不锁屏
+tests/first-use.test.js  第一次用会碰到的几处（空生词本的首页、示例短文、不用 AI 时的设置、邀请复制不了时）
 tests/room-setup.test.js      开房面板的前端流程（词库 / 生词本、每局词数、按种子抽词、多选开房、房间码、旧挑战已下线）
-tests/battle-flow.test.js     实时对战的前端流程（假的 WebSocket：进房间、对时、倒计时、起跑、补报、断线重连、被拒、刷新接着拼、大厅换词库）
+tests/battle-flow.test.js     实时对战的前端流程（假的 WebSocket：进房间、对时、倒计时、起跑、补报、断线重连、切到后台再回来、被拒、刷新接着拼、大厅换词库和收起规则）
 tests/battle-quiz.test.js     对战第 2 期的前端（打字进度、抢答、换玩法、积分条、领奖台、称号、房间总分）
 tests/battle-modes.test.js    对战第 3 期的前端（限时：选秒数、到点停、等名次；生存：小红心、扣命、出局后看别人比、分出胜负不进下一个词、结束页）
-tests/room-harness.js         上面两个共用的假环境
+tests/room-harness.js         上面几个共用的假环境
 room/        联机服务（Cloudflare Worker + Durable Object，SQLite 存储），域名 room.chuanstudio.cn
   src/common.js     校验题目和昵称、房间码、错词统计（纯逻辑）
   src/battle.js     实时对战的状态机、题目来源、计分、排名、定时事件（纯逻辑）
