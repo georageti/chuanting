@@ -58,3 +58,15 @@ test('断网：马上用缓存的；还没有缓存时只能等网络', async ()
   first.net[0].ok(first.page('新'));
   assert.equal((await r.get()).name, '新');
 });
+
+test('正式网站的文件都带 Vary: Origin：安装时存的脚本和字体，断网时照样取得到', async () => {
+  // 真浏览器的规矩：存的时候没有 Origin、取的时候有，不加 ignoreVary 就当没有
+  const on = {}, boot = { name: 'boot.js' };
+  vm.runInContext(SRC, vm.createContext({ URL, Request: class {}, location: { origin: 'https://x' },
+    self: { addEventListener: (t, f) => { on[t] = f; } },
+    caches: { match: async (req, o) => (req.url === 'https://x/boot.js?v=1' && o?.ignoreVary ? boot : undefined) },
+    fetch: async () => { throw new TypeError('offline'); } }));
+  let out;
+  on.fetch({ request: { method: 'GET', url: 'https://x/boot.js?v=1', mode: 'cors' }, respondWith: (r) => { out = r; } });
+  assert.equal(await out, boot);
+});

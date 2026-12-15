@@ -19,10 +19,14 @@ self.addEventListener('activate', (e) => {
     .then(() => self.clients.claim()));
 });
 
+/** 取缓存。正式网站的每个文件都带 Vary: Origin：安装时存的那份没有 Origin，页面加载脚本模块和字体时有，
+ *  照 Vary 比就对不上，只打开过一次的人断网后会打不开。文件内容跟 Origin 无关，所以不看它 */
+const cachedFile = (request) => caches.match(request, { ignoreVary: true });
+
 /** 打开页面：PAGE_WAIT 内没等到网络就先用缓存里的（地铁、电梯里手机显示有网、其实不通，干等会一直白屏） */
 const PAGE_WAIT = 3500;
 async function page(request) {
-  const cached = await caches.match('index.html');
+  const cached = await cachedFile('index.html');
   let late = false;
   const net = fetch(request).then((r) => {
     // 已经用了缓存的页面，晚到的新页面就不存：新脚本没跟着下载，存了的话断网再打开就是“新页面配旧脚本”，打不开。
@@ -41,7 +45,7 @@ self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET' || url.origin !== location.origin) return;
   // 页面本身：先上网取新的，取不到再用缓存；其余文件：先用缓存
   if (e.request.mode === 'navigate') { e.respondWith(page(e.request)); return; }
-  e.respondWith(caches.match(e.request).then((hit) => hit || fetch(e.request).then((r) => {
+  e.respondWith(cachedFile(e.request).then((hit) => hit || fetch(e.request).then((r) => {
     if (r.ok) { const copy = r.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); }
     return r;
   })));
