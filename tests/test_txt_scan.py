@@ -24,7 +24,7 @@ class TxtScanTest(unittest.TestCase):
         self.paths.start()
         self.env = patch.dict(os.environ, {"CHUANTING_NO_PREFETCH": "1"})
         self.env.start()
-        self.client = TestClient(server.app)
+        self.client = TestClient(server.app, base_url="http://127.0.0.1")
         store.save_config({"ai": {"provider": "original"}, "filter": {"hide_level": "none", "hide_rank": 0}})
 
     def tearDown(self):

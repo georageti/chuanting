@@ -60,9 +60,8 @@ function harness(count = 143, skipped = [], { syncTimers = false } = {}) {
     body: element('body'), addEventListener() {} }, fetch,
     matchMedia: () => ({ matches: true }), location: { hash: '' }, history: { replaceState() {} },
     setTimeout: syncTimers ? (fn) => { fn(); return 0; } : () => 0, clearTimeout() {}, setInterval: () => 0, clearInterval() {}, console });
-  // typer.js 和 app.js 在页面上是两个普通 <script>，共用全局作用域；这里按同样的顺序拼起来执行
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../web/typer.js'), 'utf8') + '\n' +
-    fs.readFileSync(path.join(__dirname, '../web/app.js'), 'utf8') +
+  // typer.js、touch.js 和 app.js 在页面上是几个普通 <script>，共用全局作用域；这里按同样的顺序拼起来执行
+  vm.runInContext(['typer.js', 'touch.js', 'app.js'].map((f) => fs.readFileSync(path.join(__dirname, '../web', f), 'utf8')).join('\n') +
     '\nglobalThis.testAPI = { P, startSession, nextCard, finish, Audio_, typeChar, giveUp, peekTyper };', context);
   const app = context.testAPI;
   app.Audio_.playCloze = app.Audio_.prefetch = app.Audio_.say = app.Audio_.stop = () => {};
@@ -220,4 +219,20 @@ test('pure-word drill: requests carry drill, typing grades mistakes, peeks and g
   await h.element('#again-miss').handlers.click();
   assert.deepEqual(h.bodies[0][1].keys, ['term2']);
   assert.equal(h.P.total, 1);
+});
+
+test('手机键盘按“前往”只塞进一个换行时，也当作提交；答完点“下一个”接着练', async () => {
+  const h = harness(2);
+  await h.startSession('all');
+  const box = h.element('#answer');
+  box.value = 'term0\n';
+  box.handlers.input({ target: box, inputType: 'insertText' });
+  assert.equal(h.P.cur.done, false, '粘贴进来的换行不算');
+  box.value = 'term0\n';
+  box.handlers.input({ target: box, inputType: 'insertLineBreak' });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(h.P.cur.correct, true);
+  assert.deepEqual(h.reviews, ['term0']);
+  await h.nextCard();
+  assert.equal(h.P.cur.card.key, 'term1');
 });

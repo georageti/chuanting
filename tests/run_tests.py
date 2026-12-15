@@ -90,7 +90,7 @@ check("同一天第二遍不改排程", srs.review(st2, srs.AGAIN, "2026-11-09")
 check("评分：错 3 次=忘记", srs.grade(3, False) == 1 and srs.grade(1, False) == 2 and srs.grade(0, False) == 3)
 
 print("接口（原文模式）")
-c = TestClient(server.app)
+c = TestClient(server.app, base_url="http://127.0.0.1")
 r = c.post("/api/settings", json={"ai": {"provider": "original"}})
 check("保存设置", r.status_code == 200 and r.json()["ai"]["provider"] == "original")
 r = c.post("/api/docs", files={"file": ("sample.md", SAMPLE.encode(), "text/markdown")})
@@ -335,6 +335,14 @@ if sys.platform == "darwin":
 from chuanting import __main__ as _m  # noqa: E402
 check("没运行时 already_running 为假", _m.already_running("http://127.0.0.1:1/") is False)
 
+import time as _time  # noqa: E402
+
+print("只接本机网页的请求")
+check("别的网站发来的请求不接", c.post("/api/contexts/generate", headers={"Origin": "https://evil.example"}).status_code == 403
+      and c.get("/api/export/backup", headers={"Origin": "null"}).status_code == 403)
+check("别的域名指到本机也读不到", c.get("/api/export/backup", headers={"Host": "evil.example:8780"}).status_code == 403)
+check("自己的网页照常", c.get("/api/stats", headers={"Host": "localhost:8780", "Origin": "http://localhost:8780"}).status_code == 200)
+
 print("学习记录导出导入（和手机版互通）")
 bk = c.get("/api/export/backup").json()
 check("导出学习记录", bk["format"] == "chuanting-backup/1" and bk["items"] and any(i["state"] for i in bk["items"]))
@@ -350,6 +358,12 @@ r = c.post("/api/import/backup", json=mob).json()
 it = store.get_item("serendipity")
 check("导入手机版的记录：生词、进度、语境句、已会", r["added"] == 1 and it["state"]["reps"] == 2 and store.contexts_of("serendipity")
       and "apple" in store.known_set(), r)
+now_ = _time.time()
+two = {"format": "chuanting-backup/1", "items": [{"key": "fresh-again", "kind": "word", "translation": "又捡回来的", "added": now_ + 10}],
+       "known": [{"key": "serendipity", "added": now_ + 10}, {"key": "fresh-again", "added": now_}]}
+r = c.post("/api/import/backup", json=two).json()
+check("两边不一样时后发生的算数：刚标已会的移出生词本，标过已会又加回来的留在生词本", store.get_item("serendipity") is None
+      and "serendipity" in store.known_set() and store.get_item("fresh-again") and "fresh-again" not in store.known_set(), r)
 check("不是学习记录文件时拒绝", c.post("/api/import/backup", json={"format": "x"}).status_code == 400)
 
 if "--tts" in sys.argv:

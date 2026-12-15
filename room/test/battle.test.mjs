@@ -53,7 +53,7 @@ test('发起人一直没连上来：15 秒后房主交给在线的人；没人�
   assert.equal(m.host, tok('b'));
 });
 
-test('开赛：掉线的人不参加；倒计时结束进入比赛；按顺序计分，重复提交和跳号不算', () => {
+test('开赛：没准备就掉线的人不参加；倒计时结束进入比赛；按顺序计分，重复提交和跳号不算', () => {
   const m = room(0);
   B.join(m, { token: tok('a'), name: 'A', now: 0 }, cfg);
   B.join(m, { token: tok('b'), name: 'B', now: 1 }, cfg);
@@ -76,6 +76,26 @@ test('开赛：掉线的人不参加；倒计时结束进入比赛；按顺序�
   assert.deepEqual(a.marks.map((x) => x.ok), [true, false], '跳过的不算拼出来');
   assert.equal(a.idx, 2);
   assert.equal(a.lastAt, 6000);
+});
+
+test('开赛：点过“准备好了”、掉线不到 15 秒的人留着，回来直接接着比；超过 15 秒的照旧移出；一直不回来按比赛中掉线算', () => {
+  const m = room(0);
+  for (const c of 'abcd') B.join(m, { token: tok(c), name: c, now: 0 }, cfg);
+  for (const c of 'bcd') B.handle(m, tok(c), { t: 'ready', on: true }, 10, cfg);
+  B.setOffline(m, tok('d'), 1000);
+  B.setOffline(m, tok('b'), 14000);
+  B.setOffline(m, tok('c'), 15000);
+  B.handle(m, tok('a'), { t: 'start' }, 16000, cfg); // d 掉线正好 15 秒
+  assert.deepEqual(Object.values(m.players).map((p) => p.name), ['a', 'b', 'c']);
+  assert.equal(m.starters, 3);
+  B.join(m, { token: tok('b'), name: 'b', now: 17000 }, cfg);
+  B.tick(m, m.startAt, cfg);
+  assert.equal(B.handle(m, tok('b'), word(0), m.startAt + 2000, cfg).changed, true, '回来接着比');
+  assert.throws(() => B.join(m, { token: tok('d'), name: 'd', now: 18000 }, cfg), /已经开始/);
+  assert.equal(B.nextAt(m, cfg), 15000 + cfg.raceDrop);
+  B.tick(m, 15000 + cfg.raceDrop, cfg);
+  assert.equal(m.players[tok('c')].left, true, '从掉线那一刻起算 60 秒');
+  assert.equal(m.state, 'playing');
 });
 
 test('第一名拼完开始 60 秒宽限期；到时间统一结束，没拼完的按进度算；全员拼完立刻结束', () => {
@@ -746,4 +766,22 @@ test('生存：一个人玩就玩到没命或者词出完；大家同时出局�
   assert.equal(m.state, 'finished');
   assert.deepEqual(B.ranked(m).map((x) => x.p.name), ['A', 'B'], '同时出局、同分：先进房间的在前');
   assert.equal(B.snapshot(m, tok('a'), m.endedAt, cfg).totals[0].wins, 1);
+});
+
+test('竞速的“最快一击”用客户端报的用时：网络卡了一下、几个词一起送到，也不会算出几毫秒拼完一个词；不影响积分和名次', () => {
+  const m = B.newBattle({ code: 'K7M2QX', title: 'x', creator: 'a', token: tok('a'), words: TEN, now: 0, ttl: 1e9, per: 10, mode: 'race' });
+  for (const t of 'ab') B.join(m, { token: tok(t), name: t, now: 0 }, cfg);
+  B.handle(m, tok('a'), { t: 'start' }, 0, cfg);
+  const t0 = m.startAt;
+  B.tick(m, t0, cfg);
+  const word = (who, i, at, ms) => B.handle(m, tok(who), { t: 'word', i, ok: true, keys: { ok: 3, total: 3 }, ms }, t0 + at, cfg);
+  // a 的三个词在路上堵住，最后一起送到
+  word('a', 0, 9000, 2600); word('a', 1, 9004, 3100); word('a', 2, 9009, 2900);
+  assert.deepEqual(m.players[tok('a')].marks.map((x) => x.ms), [2600, 3100, 2900]);
+  assert.equal(m.players[tok('a')].fastest, 2600);
+  // 乱报的：不能是负数，也不能比开赛到现在还久；不带的（旧版网页）照旧按时间差算
+  word('b', 0, 2000, -5); word('b', 1, 4000, 999999); word('b', 2, 5500, undefined); word('b', 3, 7000, 'abc');
+  assert.deepEqual(m.players[tok('b')].marks.map((x) => x.ms), [0, 4000, 1500, 1500]);
+  assert.equal(m.players[tok('a')].lastAt, 9009, '名次用的时间还是服务器收到的时间');
+  assert.equal(m.players[tok('a')].score, 32);
 });

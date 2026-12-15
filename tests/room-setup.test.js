@@ -109,7 +109,7 @@ test('从生词本的一组开对战：默认选“我的生词本”，去掉�
   assert.equal(h.element('#su-lists').hidden, true);
   assert.match(h.element('#su-book-pick').innerHTML, /<option value="pre" selected>Unit 3（2 个）<\/option>/);
   assert.match(h.element('#su-n').innerHTML, /data-n="2" class="on" aria-pressed="true">全部 2</, '只有 2 个词：只能“全部”');
-  assert.ok(!h.calls.some(([u]) => u === '/api/items'), '带着一组词进来的，不用再取整个生词本');
+  assert.match(h.element('#su-book-pick').innerHTML, /<option value="all">整个生词本（0 个）/, '也可以改成整个生词本');
   h.element('#su-name').value = '小王';
   await h.element('#su-go').handlers.click();
   const b = body(h);
@@ -158,7 +158,7 @@ test('从首页选“我的生词本”：可以用整个生词本或者某个�
   assert.match(opts, /value="g:g1">水果（2 个）/);
   h.element('#su-book-pick').handlers.change({ target: { value: 'g:g2' } });
   assert.equal(h.element('#su-go').disabled, true);
-  assert.match(h.element('#su-book-tip').textContent, /没有单词/);
+  assert.match(h.element('#su-book-tip').textContent, /没有能对战的词/);
   h.element('#su-book-pick').handlers.change({ target: { value: 'g:g1' } });
   assert.equal(h.element('#su-go').disabled, false);
   h.element('#su-name').value = '小王';
@@ -175,6 +175,49 @@ test('从首页选“我的生词本”：可以用整个生词本或者某个�
   g.element('#su-name').value = '小王';
   await g.element('#su-go').handlers.click();
   assert.equal(body(g).src.type, 'list');
+});
+
+test('不能出题的词（带斜杠、括号的，太长的）跳过，不会让整个房间开不了，并说明跳过了几个', async () => {
+  const items = [{ key: 'apple', kind: 'word', translation: '苹果' }, { key: 'and/or', kind: 'phrase', translation: '和/或' },
+    { key: '(be) keen on', kind: 'phrase', translation: '喜欢' }, { key: 'one two three four five six seven', kind: 'phrase', translation: '七个词' },
+    { key: "mother-in-law's", kind: 'word', translation: '岳母的' }, { key: 'It is fine.', kind: 'sentence', translation: '没事' }];
+  const h = harness({ items, groups: [{ id: 'g1', name: '混着的', keys: ['apple', 'and/or'] }] });
+  h.openSetup();
+  await h.flush();
+  h.element('#su-src').handlers.click(pick('src', 'book'));
+  await h.flush();
+  assert.match(h.element('#su-book-pick').innerHTML, /整个生词本（2 个）[\s\S]*混着的（1 个）/);
+  assert.match(h.element('#su-book-tip').textContent, /跳过了 4 个不能对战的/);
+  h.element('#su-name').value = '小王';
+  assert.equal(await h.element('#su-go').handlers.click(), true);
+  assert.deepEqual(body(h).words.map((w) => w.key), ['apple', "mother-in-law's"]);
+});
+
+test('每次打开开房面板都重新取生词本：刚加的词、刚建的分组看得到；选着的分组被删了就回到整个生词本', async () => {
+  const items = [{ key: 'apple', kind: 'word', translation: '苹果' }], groups = [{ id: 'g1', name: '水果', keys: ['apple'] }];
+  const h = harness({ items, groups });
+  const opts = () => h.element('#su-book-pick').innerHTML;
+  h.openSetup();
+  await h.flush();
+  h.element('#su-src').handlers.click(pick('src', 'book'));
+  await h.flush();
+  assert.match(opts(), /整个生词本（1 个）/);
+  items.push({ key: 'banana', kind: 'word', translation: '香蕉' });
+  groups.push({ id: 'g2', name: '新分组', keys: ['banana'] });
+  h.element('#su-back').handlers.click();
+  h.openSetup();
+  h.element('#su-src').handlers.click(pick('src', 'book'));
+  h.element('#su-book-pick').handlers.change({ target: { value: 'g:g1' } });
+  await h.flush();
+  assert.match(opts(), /整个生词本（2 个）[\s\S]*新分组（1 个）/);
+  assert.match(opts(), /value="g:g1" selected/);
+  groups.shift();
+  h.openSetup();
+  h.element('#su-src').handlers.click(pick('src', 'book'));
+  h.SU.pick = 'g:g1';
+  await h.flush();
+  assert.equal(h.SU.pick, 'all');
+  assert.equal(h.calls.filter(([u]) => u === '/api/items').length, 3, '每次打开只取一次');
 });
 
 test('生词本多选开对战：按勾选的先后出题；开房失败不退出多选、也不重发，开好了才退出', async () => {

@@ -86,7 +86,7 @@ test('备份里的分组：先按组号再按同名合并，重复导入不变�
     { id: 'g_fromphone001', name: '共用', keys: ['look forward to sth'] },
     { id: 'g_fromphone002', name: '手机组', keys: ['play sth down', 'play sth down'] },
     { id: 'bad id', name: '', keys: ['abandon'] },
-  ], known: [...backup.known, { key: 'play sth down', added: 1 }] };
+  ], known: [...backup.known, { key: 'play sth down', added: Date.now() / 1000 + 60 }] };
   assert.equal((await a.api('/api/import/backup', { json: incoming })).groups, 1);
   const groups = Object.fromEntries((await a.api('/api/groups')).map((g) => [g.name, g]));
   assert.deepEqual(Object.keys(groups).sort(), ['共用', '手机组']);
@@ -103,6 +103,34 @@ test('备份里的分组：先按组号再按同名合并，重复导入不变�
   assert.deepEqual(byWord.levy, ['共用']);
   assert.deepEqual(byWord.levy, byWord.abandon);
   assert.deepEqual([...wb.groupNames].sort(), ['共用', '手机组'].sort(), '两个组同一毫秒建的，顺序不定');
+});
+
+test('导入备份：别处标了“已会”的词移出生词本和分组；标过已会、后来又加回来的留在生词本。谁后发生听谁的', async () => {
+  const a = await seeded();
+  await a.api('/api/groups', { json: { name: '第一组', keys: ['abandon', 'levy'] } });
+  const base = await a.api('/api/export/backup'), later = Date.now() / 1000 + 60;
+  const keys = async () => (await a.api('/api/items')).map((i) => i.key);
+  const known = async () => (await a.api('/api/known')).map((k) => k.key);
+
+  // 另一台设备后来把 abandon 标成已会
+  const r = await a.api('/api/import/backup', { json: { ...base, items: base.items.filter((i) => i.key !== 'abandon'), known: [{ key: 'abandon', added: later }] } });
+  assert.equal(r.added, 0);
+  assert.ok(!(await keys()).includes('abandon'));
+  assert.deepEqual(await known(), ['abandon']);
+  assert.deepEqual((await a.api('/api/groups'))[0].keys, ['levy']);
+
+  // 再导入更早的备份（那时 abandon 还在生词本里）：不会又冒出来
+  assert.equal((await a.api('/api/import/backup', { json: base })).added, 0);
+  assert.ok(!(await keys()).includes('abandon'));
+
+  // 很久以前标过已会、之后又加进生词本的：留在生词本里，进度不丢
+  await a.api('/api/import/backup', { json: { ...base, items: [], known: [{ key: 'levy', added: 1 }] } });
+  assert.ok((await keys()).includes('levy'));
+  assert.deepEqual(await known(), ['abandon']);
+  const again = { ...base, items: [{ ...base.items.find((i) => i.key === 'abandon'), added: later + 60 }], known: [] };
+  assert.equal((await a.api('/api/import/backup', { json: again })).added, 1);
+  assert.ok((await keys()).includes('abandon'));
+  assert.deepEqual(await known(), [], '又加回生词本了，就不再算已会');
 });
 
 // ---------- IndexedDB 升级：只实现 db.js 用到的那一小部分接口 ----------

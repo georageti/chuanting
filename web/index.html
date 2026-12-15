@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-radius="soft" data-buttons="arrow" data-ground="sand">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-visual">
 <title>川听：听语境，拼单词</title>
 <meta name="description" content="扫描英文文档里的生词和词组，AI 编新的语境句读给你听，你把空着的词拼出来。">
 <meta name="theme-color" content="#f6f4f4" media="(prefers-color-scheme: light)">
@@ -41,7 +41,8 @@
             <div class="today__num"><span class="roll" id="today-num">0</span><span class="today__unit">个</span></div>
             <div class="today__split" id="today-split"></div>
             <div class="btn-row">
-              <button class="btn btn--primary" data-mode="mix">开始今日练习<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></button>
+              <button class="btn btn--primary" id="start-mix" data-mode="mix">开始今日练习<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></button>
+              <button class="btn btn--primary" id="start-empty" hidden>去加生词<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></button>
             </div>
           </div>
           <div class="ui-stat today__chart">
@@ -61,7 +62,7 @@
           <button data-drill="word" aria-pressed="false"><i data-i="keyboard"></i>纯单词</button>
         </div></div>
         <label>每轮词数 <select id="session-size" aria-label="每轮词数"><option value="20">20 个</option><option value="50">50 个</option><option value="100" selected>100 个</option><option value="200">200 个</option><option value="0">全部</option></select></label>
-        <span class="muted">每轮随机排序；“全部过一遍”和“练这组”始终练完全部。</span>
+        <span class="muted filters__note">每轮随机排序；“全部过一遍”和“练这组”始终练完全部。</span>
       </div>
       <div class="cards">
         <button class="card" data-mode="review">
@@ -134,7 +135,7 @@
 
           <form id="answer-form" autocomplete="off">
             <label class="sr" for="answer">听到“嘀”的地方是什么</label>
-            <textarea id="answer" rows="1" placeholder="输入听到的词" spellcheck="false" autocapitalize="off" autocorrect="off"></textarea>
+            <textarea id="answer" rows="1" placeholder="输入听到的词" enterkeyhint="go" spellcheck="false" autocapitalize="off" autocorrect="off"></textarea>
             <button class="btn btn--primary" id="check">提交</button>
           </form>
           <p class="keys" id="keys"><kbd>↵</kbd> 提交　<kbd>⇧</kbd><kbd>↵</kbd> 不会　<kbd>Esc</kbd> 重听</p>
@@ -208,11 +209,15 @@
           <p class="muted ch-rules" id="bt-join-rules">实时对战要大家同时在线：房主点开始后倒计时 3.5 秒，一起听词拼写，看得到彼此的进度。不能偷看，不会的可以跳过（算没拼出来）。</p>
         </div>
         <div id="bt-lobby" class="ch-start" hidden>
+          <!-- 房主的规则：平时收成一行，点“修改”才展开，手机上不用往下翻就能点“开始对战” -->
           <div class="bt-per" id="bt-per" hidden>
+            <div class="bt-per__head"><span id="bt-per-sum"></span><button class="text-btn" id="bt-per-edit" aria-controls="bt-per-body">修改</button></div>
+            <div class="bt-per__body" id="bt-per-body" hidden>
             <span class="bt-per__n"><span>玩法</span><span class="seg" id="bt-mode-seg" role="group" aria-label="玩法"></span></span>
             <label class="su-sel" id="bt-list-box" hidden><span>词库</span><select id="bt-list"></select></label>
             <span class="bt-per__n" id="bt-secs-n" hidden><span>限时</span><span class="seg" id="bt-secs-seg" role="group" aria-label="限时几秒"></span></span>
             <span class="bt-per__n" id="bt-per-n"><span>每局几个词</span><span class="seg" id="bt-per-seg" role="group" aria-label="每局几个词"></span></span>
+            </div>
           </div>
           <button class="btn btn--primary" id="bt-start" hidden>开始对战<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></button>
           <button class="btn btn--primary" id="bt-ready">准备好了</button>
@@ -242,6 +247,8 @@
           <button class="btn btn--primary" id="bt-copy">复制邀请</button>
           <button class="btn btn--secondary" id="bt-sys-share" hidden>分享…</button>
         </div>
+        <!-- 有的浏览器不让网页自己复制：把邀请摆出来，让人长按复制 -->
+        <label class="ch-share__text" id="bt-copy-box" hidden><span>没能自动复制。长按下面这段，选“全选”再“复制”，发给朋友：</span><textarea id="bt-copy-text" rows="5" readonly></textarea></label>
         <p class="muted ch-share__tip">邀请里有链接和房间码。朋友用手机浏览器打开链接，或者在川听首页输入房间码。</p>
       </div>
       <h2 class="group-title"><span id="bt-board-k">选手</span> <span class="muted" id="bt-count"></span></h2>
@@ -277,11 +284,12 @@
             <img src="icons/docx.svg" alt="" width="40" height="40"><img src="icons/md.svg" alt="" width="40" height="40"><img src="icons/txt.svg" alt="" width="40" height="40">
           </div>
           <div class="drop__text">
-            <b>把 Word、Markdown 或 TXT 文件拖到这里</b>
-            <span class="muted">也可以 <button class="link" id="pick">选择文件</button>，或者在下面粘贴英文</span>
+            <b><span class="t-mouse">把 Word、Markdown 或 TXT 文件拖到这里</span><span class="t-touch">打开 Word、Markdown 或 TXT 文件</span></b>
+            <span class="muted"><span class="t-mouse">也可以 </span><button class="link" id="pick">选择文件</button>，或者在下面粘贴英文</span>
           </div>
           <label class="sr" for="paste">粘贴英文</label>
           <textarea id="paste" placeholder="粘贴一段英文文章"></textarea>
+          <p class="drop__new" id="doc-new" hidden><button class="link" id="sample">填入示例短文试试</button>。不填 AI 的 Key 也能扫生词、练单词。</p>
           <div class="btn-row btn-row--end"><button class="btn btn--primary" id="scan">扫描生词<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></button></div>
         </div>
       </div>
@@ -390,8 +398,8 @@
       <div class="prov" data-p="original">
         <p class="row-note">不调用 AI，直接把文档里的原句挖空来练。</p>
       </div>
-      <label class="row"><span class="row__k">每个词几句</span><select id="s-per"><option>1</option><option>2</option><option>3</option></select></label>
-      <div class="row"><button class="btn btn--secondary btn--sm" id="s-test">测试连接</button><span id="s-test-out" class="muted"></span></div>
+      <label class="row" data-ai-only><span class="row__k">每个词几句</span><select id="s-per"><option>1</option><option>2</option><option>3</option></select></label>
+      <div class="row" data-ai-only><button class="btn btn--secondary btn--sm" id="s-test">测试连接</button><span id="s-test-out" class="muted"></span></div>
     </div>
 
     <h2 class="group-title">分析文档</h2>
@@ -404,7 +412,7 @@
 
     <h2 class="group-title">朗读</h2>
     <div class="list form">
-      <label class="row" data-mobile-only><span class="row__k">朗读来源</span><select id="s-mtts">
+      <label class="row row--long" data-mobile-only><span class="row__k">朗读来源</span><select id="s-mtts">
         <option value="baidu-us">在线朗读 · 美音（推荐）</option>
         <option value="baidu-uk">在线朗读 · 英音</option>
         <option value="device">手机自带朗读（离线可用）</option>
@@ -423,7 +431,7 @@
       <label class="row"><span class="row__k">语速</span><select id="s-rate">
         <option value="-20%">慢</option><option value="-10%">稍慢</option><option value="-5%">适中</option><option value="+0%">正常</option><option value="+10%">稍快</option>
       </select></label>
-      <label class="row"><span class="row__k">朗读方式</span><select id="s-readmode">
+      <label class="row row--long"><span class="row__k">朗读方式</span><select id="s-readmode">
         <option value="cloze">挖空：空位“嘀”一声，不显示句子</option>
         <option value="show">显示句子：空位“嘀”一声，显示挖空句</option>
         <option value="full">读全：读完整句，显示挖空句</option>
@@ -459,7 +467,10 @@
 
 <div class="toast" id="toast" role="status"></div>
 <div class="loading" id="loading" hidden><div class="spinner"></div><span id="loading-text">处理中…</span></div>
+<!-- 手机上先用它把键盘叫出来（touch.js 的 Keyboard.hold），看不见也点不到 -->
+<input id="kb-keeper" class="kb-keeper" type="text" tabindex="-1" aria-hidden="true" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
 <script src="typer.js"></script>
+<script src="touch.js"></script>
 <script src="app.js"></script>
 <script src="room.js"></script>
 <script src="battle.js"></script>

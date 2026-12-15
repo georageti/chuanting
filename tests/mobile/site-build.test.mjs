@@ -21,7 +21,7 @@ test('构建出的网站：页面和脚本盖同一个版本号，缓存清单�
     assert.ok(version, 'sw.js 里换上了版本号');
 
     const html = read('index.html');
-    for (const f of ['app.css', 'typer.js', 'app.js', 'room.js', 'battle.js', 'boot.js']) {
+    for (const f of ['app.css', 'typer.js', 'touch.js', 'app.js', 'room.js', 'battle.js', 'boot.js']) {
       assert.ok(html.includes(`="${f}?v=${version}"`), `页面引用 ${f} 带版本号`);
       assert.ok(!html.includes(`="${f}"`), `页面里没有不带版本号的 ${f}`);
     }
@@ -37,7 +37,10 @@ test('构建出的网站：页面和脚本盖同一个版本号，缓存清单�
 
     const core = [...sw.match(/const CORE = \[([\s\S]*?)\];/)[1].matchAll(/'([^']+)'/g)].map((x) => x[1]);
     for (const m of modules) assert.ok(core.includes(`${m}?v=${version}`), `离线缓存清单里有 ${m}`);
-    for (const f of ['app.css', 'app.js', 'typer.js', 'room.js', 'battle.js']) assert.ok(core.includes(`${f}?v=${version}`), `离线缓存清单里有 ${f}`);
+    for (const f of ['app.css', 'app.js', 'typer.js', 'touch.js', 'room.js', 'battle.js']) assert.ok(core.includes(`${f}?v=${version}`), `离线缓存清单里有 ${f}`);
+    // 图标是用到才下载的，字体也一样：不先存好，断网后没打开过的页面上图标是空白
+    for (const f of readdirSync(path.join(out, 'icons')).filter((x) => x.endsWith('.svg'))) assert.ok(core.includes(`icons/${f}`), `离线缓存清单里有图标 ${f}`);
+    for (const f of readdirSync(path.join(out, 'fonts'))) assert.ok(core.includes(`fonts/${f}`), `离线缓存清单里有字体 ${f}`);
     assert.ok(existsSync(path.join(out, 'edgeone.json')), '带上 EdgeOne 的缓存头配置');
     // 对战词库跟网站一起发布：目录里列的每个词库文件都在，开房面板里的“许可全文”也在
     const index = JSON.parse(read('wordlists/index.json'));

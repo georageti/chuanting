@@ -74,6 +74,14 @@ const clock = (ms) => {
   const t = Math.max(0, Math.floor(ms / 100)), m = Math.floor(t / 600), sec = Math.floor((t % 600) / 10);
   return `${m}:${String(sec).padStart(2, '0')}.${t % 10}`;
 };
+/**
+ * 这个词能不能拿来对战：整句不行；带斜杠、括号、省略号这类符号的不行；最多 6 个词、64 个字。
+ * 规则和联机服务器一致（room/src/common.js 的 cleanWords），在这边先筛掉，免得一个词让整个房间开不了
+ */
+function battleWordOk(w) {
+  const key = String(w?.key ?? '').replace(/\s+/g, ' ').trim();
+  return w?.kind !== 'sentence' && [...key].length <= 64 && key.split(' ').length <= 6 && /^[\p{L}\p{N}][\p{L}\p{N} '’.\-]*$/u.test(key);
+}
 const nickOf = (raw) => String(raw ?? '').replace(/\s+/g, ' ').trim().slice(0, 16);
 
 // ---------- 词库（scripts/build_wordlists.py 生成，跟网站一起发布，不去 GitHub 取） ----------
@@ -157,7 +165,7 @@ async function listQuestion(id, n, same = null) {
 // 题目：〔词库〕选一个；〔我的生词本〕从某一组、多选的词或者整个生词本里出（最多 100 个，每局从里面抽）。
 // 每局几个词：10 / 20 / 30 / 50 / 100，或者自己填 1–100。玩法：竞速、抢答、限时（60 / 90 / 120 秒）、生存（开房后房主在大厅里还能换）。
 // 限时和生存不选每局几个词：词库对战抽 100 个，生词本出题整个题库都拿来。
-const SU = { src: 'list', listId: null, n: 20, custom: false, pre: null, book: null, pick: 'all', onDone: null, mode: 'race', secs: 60 };
+const SU = { src: 'list', listId: null, n: 20, custom: false, pre: null, book: null, bookLoad: null, pick: 'all', onDone: null, mode: 'race', secs: 60 };
 const SU_MODES = ['race', 'quiz', 'timed', 'survival'], SU_ALL = new Set(['timed', 'survival']), SU_SECS = [60, 90, 120];
 const SU_MODE_TIP = {
   race: '大家拼同一组词，各拼各的，看得到彼此打到哪了。拼对一个 +10，连对有加成；第一个人拼完后其他人还有 60 秒。',
@@ -183,7 +191,8 @@ function openSetup({ book = null, onDone = null } = {}) {
   $('#su-name').value = lsGet('chuanting.nick', '');
   renderSetup();
   loadWordIndex().then(renderSetup).catch((e) => { $('#su-lists').innerHTML = `<p class="bad">${esc(e.message)}</p>`; });
-  if (!book) loadBook().catch(() => {});
+  SU.bookLoad = null; // 上次打开以后可能加了词、改了分组：先显示上次的，同时重新取
+  loadBook().catch(() => {});
 }
 
 function closeSetup() {
@@ -192,26 +201,25 @@ function closeSetup() {
   loadHome();
 }
 
-/** 整个生词本和“我的分组”（从首页进来、选“我的生词本”时用）。只取一次 */
+/** 整个生词本和“我的分组”。每次打开开房面板取一次；没取成功，下次要用时再取 */
 async function loadBook() {
-  if (!SU.book) {
-    const [items, groups] = await Promise.all([api('/api/items'), api('/api/groups')]);
-    SU.book = { items, groups };
-  }
+  SU.bookLoad ||= Promise.all([api('/api/items'), api('/api/groups')]).then(([items, groups]) => { SU.book = { items, groups }; });
+  const load = SU.bookLoad;
+  try { await load; } catch (e) { if (SU.bookLoad === load) SU.bookLoad = null; throw e; }
   renderSetup();
   return SU.book;
 }
 
-/** 现在选的生词本里的词（整句不算）：{label, items} */
+/** 现在选的生词本里能拿来对战的词：{label, items, skipped}，skipped 是跳过了几个（整句、带特殊符号的） */
 function bookChoice() {
-  if (SU.pick === 'pre' && SU.pre) return { label: SU.pre.label, items: SU.pre.items.filter((w) => w.kind !== 'sentence') };
-  if (!SU.book) return { label: '', items: [] };
-  const words = SU.book.items.filter((w) => w.kind !== 'sentence');
-  if (SU.pick === 'all') return { label: '我的生词本', items: words };
+  const pick = (label, all) => { const items = all.filter(battleWordOk); return { label, items, skipped: all.length - items.length }; };
+  if (SU.pick === 'pre' && SU.pre) return pick(SU.pre.label, SU.pre.items);
+  if (!SU.book) return pick('', []);
+  if (SU.pick === 'all') return pick('我的生词本', SU.book.items);
   const g = SU.book.groups.find((x) => `g:${x.id}` === SU.pick);
-  if (!g) return { label: '', items: [] };
+  if (!g) return pick('', []);
   const keys = new Set(g.keys);
-  return { label: g.name, items: words.filter((w) => keys.has(w.key)) };
+  return pick(g.name, SU.book.items.filter((w) => keys.has(w.key)));
 }
 
 /** 词数按钮：词库是 10–100；生词本只列比题库少的，再加“全部 N” */
@@ -248,17 +256,20 @@ function renderSetup() {
   let pool = 0;
   if (!list) {
     const opts = [];
-    if (SU.pre) opts.push(['pre', `${SU.pre.label}（${SU.pre.items.filter((w) => w.kind !== 'sentence').length} 个）`]);
+    if (SU.pre) opts.push(['pre', `${SU.pre.label}（${SU.pre.items.filter(battleWordOk).length} 个）`]);
     if (SU.book) {
-      opts.push(['all', `整个生词本（${SU.book.items.filter((w) => w.kind !== 'sentence').length} 个）`]);
-      for (const g of [...SU.book.groups].reverse()) opts.push([`g:${g.id}`, `${g.name}（${g.keys.length} 个）`]);
+      const usable = new Set(SU.book.items.filter(battleWordOk).map((w) => w.key));
+      if (SU.pick.startsWith('g:') && !SU.book.groups.some((g) => `g:${g.id}` === SU.pick)) SU.pick = 'all'; // 这个分组刚被删了
+      opts.push(['all', `整个生词本（${usable.size} 个）`]);
+      for (const g of [...SU.book.groups].reverse()) opts.push([`g:${g.id}`, `${g.name}（${g.keys.filter((k) => usable.has(k)).length} 个）`]);
     }
     $('#su-book-pick').innerHTML = opts.map(([v, t]) => `<option value="${esc(v)}"${v === SU.pick ? ' selected' : ''}>${esc(t)}</option>`).join('')
       || '<option>正在载入生词本…</option>';
     const c = bookChoice();
     pool = c.items.length;
-    $('#su-book-tip').textContent = !SU.book && !SU.pre ? '' : !pool ? '这里没有单词（整句不能拿来对战），换一组试试。'
-      : pool > ROOM_MAX_WORDS ? `超过 ${ROOM_MAX_WORDS} 个，随机挑 ${ROOM_MAX_WORDS} 个当题库，每局从里面抽。` : '每局从这些词里抽，再来一局时先抽没出过的。';
+    $('#su-book-tip').textContent = !SU.book && !SU.pre ? '' : !pool ? '这里没有能对战的词（整句、带括号或斜杠的词不行），换一组试试。'
+      : (pool > ROOM_MAX_WORDS ? `超过 ${ROOM_MAX_WORDS} 个，随机挑 ${ROOM_MAX_WORDS} 个当题库，每局从里面抽。` : '每局从这些词里抽，再来一局时先抽没出过的。')
+        + (c.skipped ? `跳过了 ${c.skipped} 个不能对战的（整句，或者带括号、斜杠这类符号）。` : '');
   }
   const choices = setupChoices(pool);
   const cap = list ? ROOM_MAX_WORDS : Math.min(pool, ROOM_MAX_WORDS) || 1;
@@ -290,7 +301,7 @@ async function setupQuestion() {
     return { title: q.list.title, words: q.words, src: q.src };
   }
   let { label, items } = bookChoice();
-  if (!items.length) throw new Error('这里没有单词（整句不能拿来对战），换一组试试');
+  if (!items.length) throw new Error('这里没有能对战的词（整句、带括号或斜杠的词不行），换一组试试');
   if (items.length > ROOM_MAX_WORDS) items = shuffleCopy(items).slice(0, ROOM_MAX_WORDS);
   const words = items.map((w) => ({ key: w.key, kind: w.kind, meaning: shortMeaning(w.translation), phonetic: w.phonetic || '' }));
   return { title: label, words, src: { type: 'book' }, per: Math.min(SU.n, words.length) };
@@ -422,6 +433,16 @@ async function addWordsToBook(list) {
   }
 }
 
+/** 复制、分享都不成时：把整段邀请摆在页面上并选中（系统的 prompt 只有一行，有的微信里还弹不出来） */
+function showInviteText(text) {
+  const ta = $('#bt-copy-text');
+  ta.value = text;
+  $('#bt-copy-box').hidden = false;
+  ta.focus();
+  ta.select();
+  ta.scrollTop = 0;
+}
+
 async function copyInvite(text) {
   try {
     await navigator.clipboard.writeText(text);
@@ -432,8 +453,9 @@ async function copyInvite(text) {
     ta.select();
     const ok = document.execCommand?.('copy');
     ta.remove();
-    if (!ok) { prompt('复制下面这段发给朋友：', text); return; }
+    if (!ok) { showInviteText(text); return; }
   }
+  $('#bt-copy-box').hidden = true;
   toast('邀请已复制，发给朋友吧');
 }
 

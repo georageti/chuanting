@@ -1,4 +1,4 @@
-// 联机对战前端测试共用的假环境：真的执行 typer.js + app.js + room.js + battle.js，只把页面元素、声音、网络和 WebSocket 换成假的。
+// 联机对战前端测试共用的假环境：真的执行 typer.js + touch.js + app.js + room.js + battle.js，只把页面元素、声音、网络和 WebSocket 换成假的。
 // 词库（web/wordlists/）用仓库里真的文件。tests/battle-flow.test.js、tests/battle-quiz.test.js 和 tests/room-setup.test.js 在用。
 const fs = require('node:fs');
 const path = require('node:path');
@@ -27,15 +27,16 @@ class FakeWS {
 
 /**
  * search：页面地址的 ?…；info：查询房间时服务器回的概况（盖在默认值上）；items、groups：生词本里的词和“我的分组”。
+ * copy：'clipboard'（剪贴板接口能用）、'exec'（只有老办法能用）、'none'（都不行）；share：系统分享面板（不给就当没有）。docs：文档列表。stats：盖在首页统计上。
  * net：createFails / infoFails 让接下来几次请求网络出错，infoError 让查询返回 {status, error}；返回的 net 可以在测试中途改。
  */
-function harness({ search = '', info = {}, confirmAnswer = true, items = [], groups = [], net: netInit = {} } = {}) {
+function harness({ search = '', info = {}, confirmAnswer = true, items = [], groups = [], net: netInit = {}, copy = 'clipboard', share, docs = [], stats = {} } = {}) {
   const elements = new Map();
   const element = (selector) => {
     if (!elements.has(selector)) elements.set(selector, {
       value: selector === '#session-size' ? '100' : '', hidden: true, disabled: false, className: '',
       textContent: '', innerHTML: '', style: {}, dataset: {}, handlers: {}, scrollHeight: 20,
-      firstChild: { textContent: '' },
+      firstChild: { textContent: '' }, appendChild() {}, remove() {},
       classList: { add() {}, remove() {}, toggle() {}, contains: () => true },
       addEventListener(type, fn) { this.handlers[type] = fn; },
       setAttribute() {}, toggleAttribute() {}, focus() {}, blur() {}, select() {},
@@ -73,8 +74,9 @@ function harness({ search = '', info = {}, confirmAnswer = true, items = [], gro
     }
     if (url === '/api/settings') return json({ study: { session_size: 100, read_mode: 'cloze' } });
     if (url.startsWith('/api/stats')) return json({ due: 0, new: 0, items: 0, learnedToday: 0, dailyNew: 20, mastered: 0, today: 0,
-      history: Array.from({ length: 14 }, () => ({ day: '2026-12-05', n: 0 })) });
+      history: Array.from({ length: 14 }, () => ({ day: '2026-12-05', n: 0 })), ...stats });
     if (url === '/api/items') return json(items);
+    if (url === '/api/docs') return json(docs);
     if (url === '/api/groups') return json(groups);
     if (url === '/api/items/direct') return json({ added: body.items.length, keys: body.items.map((i) => i.key) });
     if (url === '/api/review') throw new Error('对战里不该写复习记录');
@@ -82,18 +84,24 @@ function harness({ search = '', info = {}, confirmAnswer = true, items = [], gro
   };
   // 生词本多选栏的“开对战”按钮（app.js 用 $$ 找到它、挂上点击）
   const selRoom = [{ dataset: { selRoom: 'battle' }, disabled: false, handlers: {}, addEventListener(type, fn) { this.handlers[type] = fn; } }];
+  const aiOnly = [{ hidden: false }, { hidden: false }]; // 设置页里只有用 AI 时才有用的几行
+  const groupsOf = { '[data-sel-room]': selRoom, '[data-ai-only]': aiOnly };
+  const copied = [];
   const context = vm.createContext({
-    document: { querySelector: element, querySelectorAll: (s) => (s === '[data-sel-room]' ? selRoom : []), body: element('body'), addEventListener() {} },
-    fetch, crypto: globalThis.crypto, navigator: { userAgent: 'node' },
+    document: { querySelector: element, querySelectorAll: (s) => groupsOf[s] || [], body: element('body'), addEventListener() {},
+      createElement: (tag) => element(`new ${tag}`),
+      execCommand: (cmd) => { if (cmd === 'copy' && copy === 'exec') copied.push(element('new textarea').value); return copy === 'exec'; } },
+    fetch, crypto: globalThis.crypto, navigator: { userAgent: 'node', share,
+      clipboard: { writeText: async (t) => { if (copy !== 'clipboard') throw new Error('NotAllowedError'); copied.push(t); } } },
     WebSocket: class extends FakeWS { constructor(url) { super(url, sockets); } },
     prompt: () => '小王', confirm: () => confirmAnswer,
     matchMedia: () => ({ matches: true }), location: { hash: '', search, pathname: '/', hostname: 'ting.chuanstudio.cn' },
     history: { replaceState() {} }, URLSearchParams,
     setTimeout: (fn) => { fn(); return 0; }, clearTimeout() {}, setInterval: () => 0, clearInterval() {}, console,
   });
-  vm.runInContext(['typer.js', 'app.js', 'room.js', 'battle.js'].map((f) => fs.readFileSync(path.join(WEB, f), 'utf8')).join('\n')
+  vm.runInContext(['typer.js', 'touch.js', 'app.js', 'room.js', 'battle.js'].map((f) => fs.readFileSync(path.join(WEB, f), 'utf8')).join('\n')
     + '\nglobalThis.testAPI = { P, BT, BT_NET, SU, WL, WSEL, nextCard, typeChar, giveUp, Audio_, openSetup, createBattle, openRoom, roomId,'
-    + ' listWords, loadWordList, netLogText, battlePing, battleInvite, battleTitles, setSelecting, updateSelBar, setWords: (w) => { WORDS = w; } };', context);
+    + ' listWords, loadWordList, netLogText, battlePing, battleAlive, battleAwake, battleWordOk, battleInvite, battleTitles, setProvider, showTab, loadHome, setSelecting, updateSelBar, setWords: (w) => { WORDS = w; } };', context);
   const app = context.testAPI;
   app.Audio_.playCloze = app.Audio_.say = app.Audio_.stop = () => {};
   app.Audio_.prefetch = (c) => prefetched.push(c.key);
@@ -101,7 +109,7 @@ function harness({ search = '', info = {}, confirmAnswer = true, items = [], gro
   const type = (word) => { for (const ch of word) app.typeChar(ch); };
   const ws = () => sockets.at(-1);
   const room = () => calls.filter(([u]) => u.startsWith(ROOM)).map(([u, b]) => [u.slice(ROOM.length).replace(/\?token=.*/, ''), b]);
-  return { ...app, element, calls, room, sockets, ws, prefetched, flush, type, net, selRoom };
+  return { ...app, element, calls, room, sockets, ws, prefetched, flush, type, net, selRoom, aiOnly, copied };
 }
 
 // 服务器发来的状态（只填测试关心的字段）
