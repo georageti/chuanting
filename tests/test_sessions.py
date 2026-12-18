@@ -288,6 +288,30 @@ class SessionsTest(unittest.TestCase):
         self.assertEqual(self.client.delete("/api/groups/g_missing").status_code, 404)
         self.assertEqual(len(store.list_items()), 3, "删分组不删词")
 
+    def test_delete_many_and_undo(self):
+        keys = self.seed(5)
+        a = self.post("/api/groups", name="甲", keys=keys[:4])
+        b = self.post("/api/groups", name="乙", keys=[keys[2]])
+        self.post("/api/review", key=keys[1], mistakes=0)
+        before = self.client.get("/api/items").json()
+        r = self.post("/api/items/delete", keys=[keys[1], keys[2], keys[1], "not-in-book"])
+        self.assertEqual(r["removed"], 2)
+        self.assertEqual({i["key"] for i in self.client.get("/api/items").json()}, {keys[0], keys[3], keys[4]})
+        self.assertEqual([g["keys"] for g in self.client.get("/api/groups").json()], [[keys[0], keys[3]], []])
+        self.assertEqual(self.post("/api/items/restore", undo=r["undo"]), {"restored": 2})
+        self.assertEqual(self.client.get("/api/items").json(), before, "进度、加入时间、语境句数都和删之前一样")
+        self.assertEqual(self.client.get("/api/groups").json(), [a, b], "回到原来的分组和位置")
+        self.assertEqual(self.client.post("/api/items/restore", json={"undo": r["undo"]}).status_code, 404, "只能撤销一次")
+        self.assertEqual(self.client.post("/api/items/delete", json={"keys": "abc"}).status_code, 400)
+
+        # 连词一起删掉一个分组再撤销：先放回词，再用原来的组号建回来
+        self.client.delete(f"/api/groups/{a['id']}")
+        r = self.post("/api/items/delete", keys=a["keys"])
+        self.post("/api/items/restore", undo=r["undo"])
+        self.assertEqual(self.post("/api/groups", **a), a)
+        self.assertEqual(self.client.get("/api/groups").json(), [a, b])
+        self.assertEqual(self.client.get("/api/items").json(), before)
+
     def test_backup_groups_merge_by_id_then_name_and_is_idempotent(self):
         keys = self.seed(4)
         mine = self.post("/api/groups", name="共用", keys=[keys[0]])

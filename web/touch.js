@@ -114,6 +114,62 @@ const Back = {
   },
 };
 
+// ---------- 左滑露出“删除” ----------
+// 往左拖一行，行尾的按钮跟着出来，拖过一半松手就停住；点别处合上。竖着滑仍然是滚动页面（app.css 里的 touch-action: pan-y）。
+// 按钮放在行里面、行的右边缘外面，平时被列表的 overflow: hidden 挡住。
+const Swipe = {
+  row: null,   // 拉开着的那一行
+  drag: null,  // 正在拖：{row, x, y, from, at, width, on}
+  eat: false,  // 这一下是拖动、或者只是把拉开的行合上，后面跟着的 click 不算点了那一行
+
+  init(list, row, button) {
+    if (!TOUCH) return;
+    list.addEventListener('pointerdown', (e) => {
+      const el = e.target.closest(row), b = el?.querySelector(button);
+      this.eat = !!el && this.row !== null && this.row !== el && this.row.isConnected;
+      if (this.row !== el) this.close();
+      this.drag = b && !e.target.closest(button)
+        ? { row: el, x: e.clientX, y: e.clientY, from: this.row === el ? -b.offsetWidth : 0, at: 0, width: b.offsetWidth, on: false } : null;
+    });
+    list.addEventListener('pointermove', (e) => {
+      const d = this.drag;
+      if (!d) return;
+      const dx = e.clientX - d.x;
+      if (!d.on) {
+        if (Math.abs(dx) < 8 || Math.abs(dx) < Math.abs(e.clientY - d.y)) return;
+        d.on = this.eat = true;
+        d.row.classList.add('is-dragging');
+      }
+      d.at = Math.min(0, Math.max(-d.width, d.from + dx));
+      d.row.style.transform = `translateX(${d.at}px)`;
+    });
+    const end = () => {
+      const d = this.drag;
+      this.drag = null;
+      if (!d?.on) return;
+      d.row.classList.remove('is-dragging');
+      const open = d.at < -d.width / 2;
+      d.row.style.transform = open ? `translateX(${-d.width}px)` : '';
+      this.row = open ? d.row : null;
+    };
+    list.addEventListener('pointerup', end);
+    list.addEventListener('pointercancel', end);
+    list.addEventListener('click', (e) => {
+      if (e.target.closest(button)) { this.row = null; return; }
+      const eat = this.eat || (this.row !== null && this.row === e.target.closest(row));
+      if (!this.eat) this.close();
+      this.eat = false;
+      if (eat) { e.stopPropagation(); e.preventDefault(); }
+    }, true);
+    document.addEventListener('pointerdown', (e) => { if (!list.contains(e.target)) this.close(); });
+  },
+
+  close() {
+    if (this.row) this.row.style.transform = '';
+    this.row = null;
+  },
+};
+
 // ---------- 不锁屏 ----------
 // 听一个词想半天，或者在对战房间里等人，屏幕暗掉会断线。练习和对战时请系统别锁屏；切到后台系统会自动收回，回来再要一次
 const Awake = {
@@ -154,4 +210,4 @@ if (TOUCH && typeof MutationObserver === 'function') {
   document.addEventListener('visibilitychange', () => Awake.sync());
 }
 
-if (typeof module !== 'undefined') module.exports = { Keyboard, Back, Awake };
+if (typeof module !== 'undefined') module.exports = { Keyboard, Back, Awake, Swipe };

@@ -332,7 +332,7 @@
 
   <!-- 生词本 -->
   <section id="words" class="page">
-    <header class="page-head"><h1>生词本 <span class="muted" id="words-sub"></span></h1></header>
+    <header class="page-head"><h1>生词本 <span class="muted" id="words-sub"></span> <small class="t-touch muted" id="words-tip" hidden>左滑一个词可以删除</small></h1></header>
     <div class="toolbar">
       <label class="search"><i data-i="search"></i><span class="sr">搜索生词</span><input id="w-search" placeholder="搜索单词、句子或中文"></label>
       <label class="group-sel"><span class="sr">分组</span><select id="w-group">
@@ -361,6 +361,7 @@
         <button class="text-btn" data-sel-drill="context">语境句</button><button class="text-btn" data-sel-drill="word">纯单词</button></span>
       <span class="w-bar__drill" id="w-bar-room" hidden><span class="muted">和朋友</span>
         <button class="text-btn text-btn--accent" data-sel-room="battle">开对战</button></span>
+      <button class="text-btn danger" id="w-bar-del">删除</button>
       <button class="text-btn" id="w-bar-done">完成</button>
     </div>
     <h2 class="group-title">已会的词 <span class="muted" id="known-count"></span></h2>
@@ -417,7 +418,7 @@
         <option value="baidu-uk">在线朗读 · 英音</option>
         <option value="device">手机自带朗读（离线可用）</option>
       </select></label>
-      <p class="row-note" data-mobile-only>在线朗读用的是百度翻译的发音，国内能直连；连不上时会自动改用手机自带的朗读。</p>
+      <p class="row-note" data-mobile-only>单词用有道词典的发音，句子用百度翻译的发音，国内都能直连；连不上时会自动改用手机自带的朗读。</p>
       <label class="row" data-desktop-only><span class="row__k">声音</span><select id="s-voice">
         <option value="en-US-AriaNeural">美音 · Aria（女）</option>
         <option value="en-US-JennyNeural">美音 · Jenny（女）</option>
@@ -461,7 +462,7 @@
       <div class="row"><span class="row__k">后台服务</span><span class="muted quit-note">从程序坞或 Spotlight 打开的川听在后台运行，用完可以在这里关掉。</span><button class="text-btn danger" id="quit-app">关闭川听</button></div>
     </div>
     <p class="foot" data-desktop-only>数据保存在这台电脑上（Mac：~/Library/Application Support/川听/）。词典来自 ECDICT（MIT），语音来自微软 Edge 朗读。图标：DeepSeek、Claude 为其所有者的商标。</p>
-    <p class="foot" data-mobile-only>数据只保存在这台手机的浏览器里，换手机或清除网站数据前请先“导出学习记录”。词典来自 ECDICT（MIT），在线朗读来自百度翻译。图标：DeepSeek、Claude 为其所有者的商标。</p>
+    <p class="foot" data-mobile-only>数据只保存在这台手机的浏览器里，换手机或清除网站数据前请先“导出学习记录”。词典来自 ECDICT（MIT），在线朗读来自有道词典和百度翻译。图标：DeepSeek、Claude 为其所有者的商标。</p>
   </section>
 </main>
 

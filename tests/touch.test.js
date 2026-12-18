@@ -1,5 +1,5 @@
 // node --test tests/touch.test.js
-// 手机专用的部分（web/touch.js）：键盘弹出的判断、iPhone 先聚焦占位输入框、系统返回键、不锁屏。只把浏览器接口换成假的。
+// 手机专用的部分（web/touch.js）：键盘弹出的判断、iPhone 先聚焦占位输入框、系统返回键、左滑删除、不锁屏。只把浏览器接口换成假的。
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -213,4 +213,55 @@ test('练习和对战时不锁屏；退出就放开；系统收回后回到前�
   no.seen();
   await no.tick();
   assert.equal(no.Awake.lock, null);
+});
+
+test('左滑一行露出“删除”：拖过一半才停住，竖着滑不动；点这一行或别的行只是合上，不算点了词', () => {
+  const h = harness();
+  const on = {}, body = {};
+  const button = { offsetWidth: 84, closest: (s) => (s === '.w-del' ? button : rows[0]) };
+  const rows = [0, 1].map((i) => ({ i, style: { transform: '' }, isConnected: true, classList: { add() {}, remove() {} },
+    closest: (s) => (s === '.w-row' ? rows[i] : null), querySelector: () => button }));
+  const list = { addEventListener: (t, f) => { on[t] = f; }, contains: (x) => rows.includes(x) };
+  h.document.addEventListener = (t, f) => { body[t] = f; };
+  h.Swipe.init(list, '.w-row', '.w-del');
+  const drag = (row, dx, dy = 0) => {
+    on.pointerdown({ target: row, clientX: 300, clientY: 100 });
+    for (const k of [0.5, 1]) on.pointermove({ clientX: 300 + dx * k, clientY: 100 + dy * k });
+    on.pointerup({});
+  };
+  const tap = (target) => { // 返回这一下有没有点到词上
+    let passed = true;
+    on.pointerdown({ target, clientX: 300, clientY: 100 });
+    on.pointerup({});
+    on.click({ target, stopPropagation: () => { passed = false; }, preventDefault() {} });
+    return passed;
+  };
+  const at = () => rows.map((r) => r.style.transform);
+
+  assert.equal(tap(rows[0]), true, '平时照常点开');
+  drag(rows[0], -30);
+  assert.deepEqual(at(), ['', ''], '没拖过一半：弹回去');
+  drag(rows[0], -40, 90);
+  assert.deepEqual(at(), ['', ''], '竖着滑是滚动页面');
+  drag(rows[0], -200);
+  assert.deepEqual(at(), ['translateX(-84px)', ''], '最多拉开按钮那么宽');
+  assert.equal(tap(rows[0]), false);
+  assert.deepEqual(at(), ['', '']);
+  drag(rows[0], -60);
+  assert.equal(tap(rows[1]), false, '点别的行：只合上拉开的');
+  assert.deepEqual(at(), ['', '']);
+  assert.equal(tap(rows[1]), true);
+  drag(rows[0], -60);
+  drag(rows[1], -60);
+  assert.deepEqual(at(), ['', 'translateX(-84px)'], '同时只拉开一行');
+  drag(rows[1], 60);
+  assert.deepEqual(at(), ['', ''], '往回拖合上');
+  drag(rows[0], -60);
+  assert.equal(tap(button), true, '点“删除”要点得到');
+  drag(rows[0], -60);
+  body.pointerdown({ target: {} });
+  assert.deepEqual(at(), ['', ''], '点列表外面也合上');
+  drag(rows[0], -60);
+  rows[0].isConnected = false; // 列表重画了（比如刚删掉一个词）
+  assert.equal(tap(rows[1]), true, '拉开的那行已经不在了，不能吃掉下一次点按');
 });

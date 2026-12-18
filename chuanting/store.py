@@ -252,6 +252,41 @@ def remove_item(key: str) -> None:
     tx("DELETE FROM group_items WHERE key=?", (key,))
 
 
+# 最近几次删掉的词：撤销号 → (items 的行, group_items 的行)。只放在内存里，给网页上那几秒钟的“撤销”用
+_trash: dict[str, tuple[list[dict], list[dict]]] = {}
+TRASH_MAX = 10
+
+
+def remove_items(keys: list[str]) -> dict:
+    """一次删一批词，返回删了几个和撤销号。例句、语境句本来就留着，撤销时只要放回词条和分组"""
+    keys = [(k,) for k in dict.fromkeys(keys)]
+    with _lock:
+        rows = [r for k in keys for r in q("SELECT * FROM items WHERE key=?", k)]
+        members = [r for k in keys for r in q("SELECT * FROM group_items WHERE key=?", k)]
+        with db() as conn:
+            conn.executemany("DELETE FROM items WHERE key=?", keys)
+            conn.executemany("DELETE FROM group_items WHERE key=?", keys)
+        undo = secrets.token_hex(8)
+        _trash[undo] = (rows, members)
+        while len(_trash) > TRASH_MAX:
+            del _trash[next(iter(_trash))]
+    return {"removed": len(rows), "undo": undo}
+
+
+def restore_items(undo) -> int:
+    """撤销一次删除：进度、加入时间、在哪几个分组里的第几个，都和删之前一样"""
+    with _lock:
+        if undo not in _trash:
+            raise ValueError("这次删除已经撤销不了了")
+        rows, members = _trash.pop(undo)
+        groups = {g["id"] for g in q("SELECT id FROM groups")}
+        with db() as conn:
+            for table, rs in (("items", rows), ("group_items", [m for m in members if m["group_id"] in groups])):
+                for r in rs:
+                    conn.execute(f"INSERT OR REPLACE INTO {table}({','.join(r)}) VALUES({','.join('?' * len(r))})", tuple(r.values()))
+    return len(rows)
+
+
 # ---------- 我的分组 ----------
 # 组号用 g_ 加 12 位随机字符：Mac 和手机各自新建的组，导入合并时不会撞号。手机版（mobile/lib/local-api.js）返回同样的格式。
 

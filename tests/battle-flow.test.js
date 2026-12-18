@@ -52,9 +52,11 @@ test('从链接进对战：填名字进房间、对时、准备；倒计时预�
   assert.equal(h.element('#bt-big').textContent, '3', '倒计时 3.5 秒也从 3 数起');
   assert.deepEqual(h.prefetched, ['apple', 'make up for', 'banana'], '倒计时里先下载前 3 个词的读音');
   assert.ok(!h.P.battle, '还没到点');
+  h.prefetched.length = 0;
 
   h.ws().recv(state('countdown', { startAt: serverNow() - 5 })); // 本地换算到点了（服务器那边可能还没切到 playing）
   assert.equal(h.P.battle?.code, 'K7M2QX', '到点起跑');
+  assert.deepEqual(h.prefetched, ['make up for', 'banana'], '拼第一个时把后面两个载好');
   assert.equal(h.element('#practice-run').hidden, false);
   assert.equal(h.element('#practice-battle').hidden, true);
   assert.equal(h.P.cards.length, 3);
@@ -65,9 +67,14 @@ test('从链接进对战：填名字进房间、对时、准备；倒计时预�
   assert.deepEqual(noMs(h.ws().of('word').at(-1)), { t: 'word', i: 0, round: 1, ok: true, skipped: false, mistakes: 0, keys: { ok: 5, total: 5 } }, '带上局数');
   assert.match(h.element('#race-list').innerHTML, /我<\/span>.*width:33\.3/, '自己的进度条不等服务器就往前走');
   await h.flush();
+  assert.deepEqual(h.said, [], '拼对了不再从头读一遍：会打断正在读的，接着又被下一个词打断');
+  h.prefetched.length = 0;
   await h.nextCard();
+  assert.deepEqual(h.prefetched, ['banana'], '后面不够两个就只载剩下的');
   h.giveUp();
   assert.deepEqual(noMs(h.ws().of('word').at(-1)), { t: 'word', i: 1, round: 1, ok: false, skipped: true, mistakes: 0, keys: { ok: 5, total: 5 } });
+  await h.flush();
+  assert.deepEqual(h.said, [['make up for', true]], '没拼出来的再读一遍');
   h.ws().recv(state('playing', { startAt: serverNow() - 5000, me: mine({ idx: 1, marks: [{ ok: true }] }) })); // 服务器只确认了第 1 个
 
   const first = h.ws();

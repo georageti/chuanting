@@ -469,6 +469,20 @@ def api_del_item(key: str):
     return {"ok": True}
 
 
+@app.post("/api/items/delete")
+def api_items_delete(body: dict = Body(...)):
+    """一次删一批：{"keys": [...]} → {"removed": 几个, "undo": 撤销号}"""
+    return store.remove_items(_keys_of(body, "keys"))
+
+
+@app.post("/api/items/restore")
+def api_items_restore(body: dict = Body(...)):
+    try:
+        return {"restored": store.restore_items(str(body.get("undo")))}
+    except ValueError as e:
+        err(str(e), 404)
+
+
 @app.post("/api/item/regenerate")
 async def api_regen(body: dict = Body(...)):
     key = body["key"]
@@ -514,8 +528,11 @@ def api_groups():
 
 @app.post("/api/groups")
 def api_group_create(body: dict = Body(...)):
+    """带上原来的 id 和 created 就是撤销删除分组：组号和排在第几个都不变"""
+    created = body.get("created")
     try:
-        return store.create_group(body.get("name"), _keys_of(body, "keys"))
+        return store.create_group(body.get("name"), _keys_of(body, "keys"), body.get("id"),
+                                  created if isinstance(created, (int, float)) else None)
     except ValueError as e:
         err(str(e))
 
