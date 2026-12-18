@@ -417,6 +417,12 @@ input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent);
   transform: translate(-50%, 16px); opacity: 0; pointer-events: none; transition: opacity var(--m-out) var(--ease), transform var(--m-out) var(--ease);
 }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
+/* 带“撤销”的提示：字和按钮一行，点得到 */
+.toast.has-undo { display: flex; align-items: center; gap: var(--s-3); padding-block: 4px; padding-right: 6px; }
+.toast.has-undo.show { pointer-events: auto; }
+.toast button { flex: none; height: 40px; padding: 0 var(--s-4); border: 0; border-radius: var(--r-sm); background: color-mix(in oklab, var(--bg) 16%, transparent); color: inherit; font-weight: 500; }
+.toast button:hover { background: color-mix(in oklab, var(--bg) 26%, transparent); }
+.toast:not(.show) button { visibility: hidden; }
 .loading { position: fixed; inset: 0; z-index: 20; display: grid; place-content: center; justify-items: center; gap: var(--s-3); background: color-mix(in oklab, var(--bg) 70%, transparent); color: var(--ink); font-size: var(--t-small); }
 .spinner { width: 32px; height: 32px; border: 3px solid var(--fill-3); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
@@ -831,8 +837,20 @@ body.is-focus .stage--run { box-shadow: inset 0 0 140px color-mix(in oklab, var(
 .w-prog__bar i { position: absolute; inset: 0 auto 0 0; background: color-mix(in oklab, var(--accent) 45%, transparent); border-radius: 2px; }
 .w-prog__bar i.is-m { background: var(--accent); }
 .w-prog__txt { font-size: var(--t-label); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.w-group-foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); padding: var(--s-2) var(--s-5) var(--s-3); font-size: var(--t-label); }
-.w-group-foot .text-btn { height: 30px; }
+/* “⋯”：看得见的是三个点，盖在上面的是透明的系统下拉菜单 */
+.w-more { position: relative; flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: var(--r-sm); color: var(--muted); }
+.w-more::before { content: ""; width: 3px; height: 3px; border-radius: 50%; background: currentColor; box-shadow: -6px 0, 6px 0; }
+.w-more:has(:focus-visible) { background: var(--fill-2); color: var(--ink); }
+.w-more select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.w-del { display: none; }
+#words-tip { font: 400 13px/1.5 var(--font-text); text-shadow: none; }
+#words-tip[hidden] { display: none; }
+@media (hover: hover) and (pointer: fine) {
+  .w-row .w-del { display: block; margin: -4px calc(-1 * var(--s-2)) -4px calc(-1 * var(--s-2)); padding: 4px var(--s-2); border-radius: var(--r-sm); font-size: var(--t-label); color: var(--muted); white-space: nowrap; opacity: 0; }
+  .w-row:hover .w-del { opacity: 1; }
+  .w-more:hover { background: var(--fill-2); color: var(--ink); }
+  .w-del:hover { background: color-mix(in oklab, var(--bad) 12%, transparent); color: var(--bad); }
+}
 .w-check { flex: none; width: 18px; height: 18px; border-radius: 5px; box-shadow: inset 0 0 0 1.5px var(--line-strong); display: grid; place-items: center; }
 .w-row.is-sel { background: var(--tint); }
 .w-row.is-sel .w-check { background: var(--accent); box-shadow: none; }
@@ -891,6 +909,10 @@ body.is-word .keys:empty { display: none; }
   .text-btn, .su-chip, .icon-btn { min-height: 40px; }
   .icon-btn { width: 40px; }
   .su-chip { line-height: 38px; }
+  /* 生词本：左滑一行，行尾的“删除”跟着出来（touch.js 的 Swipe） */
+  .w-row:has(> .w-del) { position: relative; touch-action: pan-y pinch-zoom; transition: transform var(--m-out) var(--ease), background-color var(--m-out) var(--ease); }
+  .w-row.is-dragging { transition: none; }
+  .w-row .w-del { position: absolute; inset: 0 auto 0 100%; display: grid; place-items: center; width: 84px; background: var(--bad); color: var(--card); font-weight: 500; }
   .link--back { padding: 10px 12px 10px 0; background: none; }
   .drop .link { padding: 6px 0; }
   .known-list .chip { height: 36px; }
@@ -1152,6 +1174,7 @@ html:not(.mobile-web) [data-mobile-only] { display: none !important; }
   .w-prog__bar { width: auto; }
   .w-prog__txt { white-space: normal; }
   .w-fold { width: 36px; height: 36px; }
+  .w-more { width: 44px; height: 44px; margin: -4px -8px -4px 0; }
   .w-row { flex-wrap: wrap; gap: 2px 10px; padding: 11px 14px; }
   .w-row .k { flex: 0 1 auto; min-width: 0; max-width: 62%; }
   .w-row .due { margin-left: auto; }
@@ -1165,15 +1188,17 @@ html:not(.mobile-web) [data-mobile-only] { display: none !important; }
   .w-detail .group-sel select { width: 100%; height: 40px; }
   .w-detail .btn--primary { height: 40px; }
   .w-group__sel { margin-right: 6px; }
-  /* 多选栏：第一行选了几个、加入分组、完成；第二行拿去练、开对战。选词时收起标签栏 */
+  /* 多选栏：第一行选了几个、加入分组、完成；第二行拿去练、开对战、删除。选词时收起标签栏 */
   .w-bar { gap: 8px; padding: 10px 12px; }
+  .w-bar .text-btn { padding: 0 8px; }
   .w-bar #w-sel-count { white-space: nowrap; font-size: var(--t-small); }
   .w-bar .group-sel { order: 1; flex: 1 1 0; min-width: 96px; }
   .w-bar .group-sel select { width: 100%; height: 40px; }
-  .w-bar #w-bar-remove { order: 2; padding: 0 8px; }
+  .w-bar #w-bar-remove { order: 2; }
   .w-bar #w-bar-done { order: 3; margin-left: 0; }
-  .w-bar__drill { order: 4; flex: 2 1 55%; }
-  .w-bar #w-bar-room { flex: 1 1 28%; }
+  .w-bar__drill { order: 4; flex: 2 1 40%; }
+  .w-bar #w-bar-room { flex: 1 1 18%; }
+  .w-bar #w-bar-del { order: 5; flex: 1 1 18%; justify-content: center; }
   .w-bar__drill .muted { display: none; }
   .w-bar__drill .text-btn { flex: 1; justify-content: center; }
   body.is-selecting:has(#words.active) .side { display: none; }
@@ -1192,6 +1217,11 @@ html:not(.mobile-web) [data-mobile-only] { display: none !important; }
   .form .row--long select { flex: 1 0 100%; text-align-last: left; }
 }
 @media (max-width: 350px) {
+  /* 多选栏两行放不下：删除、完成提到第一行，加入和移出分组单独一行 */
+  .w-bar #w-bar-del { order: 0; flex: none; margin-left: auto; padding: 0 14px; }
+  .w-bar #w-bar-done { order: 0; padding: 0 14px; }
+  .w-bar .group-sel { flex-basis: 55%; }
+  body.is-selecting:not(.kb-open):has(#words.active) .toast { bottom: calc(env(safe-area-inset-bottom) + 180px); }
   .drill { column-gap: 6px; }
   .drill > .tools { gap: 4px; }
   .drill > .tools .tool { font-size: 11px; }

@@ -202,6 +202,41 @@ export function createApi(db, { onScanProgress = () => {}, needDict = async () =
     await db.del('items', key);
     await dropFromGroups(key);
   }
+  // 一次删一批词和撤销（和 store.py 的 remove_items、restore_items 一样）。trash 只在内存里，给网页上那几秒钟的“撤销”用
+  const trash = new Map(), TRASH_MAX = 10; // 撤销号 → {items, members: [{id 组号, gone: [{key, added}]}]}
+  async function removeItems(keys) {
+    const drop = new Set(keys);
+    const items = (await db.all('items')).filter((it) => drop.has(it.key));
+    const members = [], groups = [];
+    for (const g of await db.all('groups')) {
+      const gone = g.keys.filter((m) => drop.has(m.key));
+      if (!gone.length) continue;
+      members.push({ id: g.id, gone });
+      groups.push({ ...g, keys: g.keys.filter((m) => !drop.has(m.key)) });
+    }
+    await db.delAll('items', items.map((it) => it.key));
+    await db.putAll('groups', groups);
+    const undo = newGroupId();
+    trash.set(undo, { items, members });
+    if (trash.size > TRASH_MAX) trash.delete(trash.keys().next().value);
+    return { removed: items.length, undo };
+  }
+  async function restoreItems(undo) {
+    const was = trash.get(undo);
+    if (!was) err('这次删除已经撤销不了了', 404);
+    trash.delete(undo);
+    await db.putAll('items', was.items);
+    const groups = [];
+    for (const { id, gone } of was.members) {
+      const g = await db.get('groups', id);
+      if (!g) continue; // 组也删了
+      const back = new Set(gone.map((m) => m.key));
+      g.keys = [...g.keys.filter((m) => !back.has(m.key)), ...gone].sort((a, b) => a.added - b.added); // 排回原来的位置
+      groups.push(g);
+    }
+    await db.putAll('groups', groups);
+    return { restored: was.items.length };
+  }
   function keysOf(body, field) {
     const keys = body?.[field] ?? [];
     if (!Array.isArray(keys) || keys.some((k) => typeof k !== 'string')) err('词条列表格式不正确');
@@ -634,6 +669,8 @@ export function createApi(db, { onScanProgress = () => {}, needDict = async () =
       return { ...it, examples: it.examples, contextList: contextsOf(it) };
     }],
     ['DELETE', /^\/api\/item$/, async (m, q) => { await removeItem(q.get('key')); return { ok: true }; }],
+    ['POST', /^\/api\/items\/delete$/, (m, q, body) => removeItems(keysOf(body, 'keys'))],
+    ['POST', /^\/api\/items\/restore$/, (m, q, body) => restoreItems(body?.undo)],
     ['POST', /^\/api\/item\/regenerate$/, async (m, q, body) => {
       const it = await getItem(body.key);
       if (!it) err('不在生词本里', 404);
@@ -649,7 +686,8 @@ export function createApi(db, { onScanProgress = () => {}, needDict = async () =
     }],
     ['GET', /^\/api\/known$/, async () => (await db.all('known')).sort((a, b) => b.added - a.added)],
     ['GET', /^\/api\/groups$/, () => listGroups()],
-    ['POST', /^\/api\/groups$/, (m, q, body) => createGroup(body?.name, keysOf(body, 'keys'))],
+    // 带上原来的 id 和 created 就是撤销删除分组：组号和排在第几个都不变
+    ['POST', /^\/api\/groups$/, (m, q, body) => createGroup(body?.name, keysOf(body, 'keys'), body?.id, typeof body?.created === 'number' ? body.created : null)],
     ['PATCH', /^\/api\/groups\/([^/]+)$/, async (m, q, body) => {
       const g = await groupOr404(decodeURIComponent(m[1]));
       g.name = cleanGroupName(body?.name);

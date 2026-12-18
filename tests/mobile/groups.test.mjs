@@ -76,6 +76,34 @@ test('我的分组：增删改、删词和已会时清理', async () => {
   assert.equal((await a.api('/api/items')).length, 8, '删分组不删词');
 });
 
+test('一次删一批词再撤销：进度、语境句、分组里的位置都和删之前一样（和 test_sessions.py 同名的一项对应）', async () => {
+  const a = await seeded();
+  const keys = ['abandon', 'levy', 'look forward to sth', 'play sth down'];
+  const g1 = await a.api('/api/groups', { json: { name: '甲', keys } });
+  await new Promise((r) => setTimeout(r, 5)); // 隔开几毫秒，两个组的先后才固定
+  const g2 = await a.api('/api/groups', { json: { name: '乙', keys: [keys[2]] } });
+  await a.api('/api/review', { json: { key: 'levy', ctxId: null, mistakes: 0, peeked: false, hinted: false } });
+  await a.db.put('items', { ...(await a.db.get('items', 'levy')), contexts: [{ id: 1, sentence: 'They levy a tax.', answer: ['levy'], used: 0 }] });
+  const before = await a.db.all('items'), list = (xs) => Object.fromEntries(xs.map((x) => [x.key, x]));
+  const r = await a.api('/api/items/delete', { json: { keys: ['levy', keys[2], 'levy', 'not-in-book'] } });
+  assert.equal(r.removed, 2);
+  assert.equal((await a.api('/api/items')).length, before.length - 2);
+  assert.deepEqual((await a.api('/api/groups')).map((g) => g.keys), [['abandon', 'play sth down'], []]);
+  assert.deepEqual(await a.api('/api/items/restore', { json: { undo: r.undo } }), { restored: 2 });
+  assert.deepEqual(list(await a.db.all('items')), list(before));
+  assert.deepEqual(await a.api('/api/groups'), [g1, g2]);
+  await assert.rejects(a.api('/api/items/restore', { json: { undo: r.undo } }), /撤销不了/);
+  await assert.rejects(a.api('/api/items/delete', { json: { keys: 'abc' } }), /格式不正确/);
+
+  // 连词一起删掉一个分组再撤销：先放回词，再用原来的组号建回来
+  await a.api(`/api/groups/${g1.id}`, { method: 'DELETE' });
+  const all = await a.api('/api/items/delete', { json: { keys: g1.keys } });
+  await a.api('/api/items/restore', { json: { undo: all.undo } });
+  assert.deepEqual(await a.api('/api/groups', { json: g1 }), g1);
+  assert.deepEqual(await a.api('/api/groups'), [g1, g2]);
+  assert.deepEqual(list(await a.db.all('items')), list(before));
+});
+
 test('备份里的分组：先按组号再按同名合并，重复导入不变，旧文件照样能导入', async () => {
   const a = await seeded();
   const mine = await a.api('/api/groups', { json: { name: '共用', keys: ['abandon'] } });

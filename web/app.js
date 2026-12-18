@@ -32,9 +32,17 @@ async function api(path, opts = {}) {
 }
 
 let toastTimer;
-function toast(msg, ms = 2600) {
+/** undo：给了就在后面放一个“撤销”按钮 */
+function toast(msg, ms = 2600, undo = null) {
   const t = $('#toast');
   t.textContent = msg;
+  t.classList.toggle('has-undo', !!undo);
+  if (undo) {
+    const b = document.createElement('button');
+    b.textContent = '撤销';
+    b.addEventListener('click', () => { t.classList.remove('show'); undo(); });
+    t.appendChild(b);
+  }
   t.classList.add('show');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => t.classList.remove('show'), ms);
@@ -123,15 +131,16 @@ const Audio_ = {
     if (LOCAL) window.CHUANTING?.stopSpeech?.();
     this.playing(false);
   },
-  url(text, { lang = 'en', slow = false } = {}) {
-    if (LOCAL) return window.CHUANTING.ttsUrl(text, { lang, slow });
+  /** word：读的是单词或词组本身（手机网页版单词和句子用的声音来源不一样） */
+  url(text, { lang = 'en', slow = false, word = false } = {}) {
+    if (LOCAL) return window.CHUANTING.ttsUrl(text, { lang, slow, word });
     return `/api/tts?lang=${lang}&slow=${slow ? 1 : 0}&text=${encodeURIComponent(text)}`;
   },
   fetchAudio(url) {
     return LOCAL ? window.CHUANTING.prefetchAudio(url) : fetch(url).then((r) => r.blob());
   },
   prefetch(card) {
-    if (card.drill === 'word') { this.fetchAudio(this.url(card.spoken_key || card.key)).catch(() => {}); return; }
+    if (card.drill === 'word') { this.fetchAudio(this.url(card.spoken_key || card.key, { word: true })).catch(() => {}); return; }
     for (const s of card.segments) if (s.t && /[A-Za-z0-9]/.test(s.t)) this.fetchAudio(this.url(s.t)).catch(() => {});
     this.fetchAudio(this.url(card.sentence)).catch(() => {});
   },
@@ -139,12 +148,11 @@ const Audio_ = {
     if (LOCAL && url.startsWith('speech:')) return window.CHUANTING.speak(url, () => token !== this.token, onStart);
     return new Promise((resolve, reject) => {
       if (token !== this.token) return resolve();
-      // 手机网页版复用同一个已经“解锁”的播放器：iPhone 上没有点按时新建的播放器不能出声
+      // 手机网页版只用几个已经“解锁”的播放器：iPhone 上没有点按时新建的播放器不能出声
       const a = LOCAL ? window.CHUANTING.sharedAudio(url) : new Audio(url);
-      if (LOCAL && url.includes('#slow')) a.playbackRate = 0.8;
       this.current = a;
-      // 手机网页版：信号差时在线朗读可能既不出声也不报错，等太久就当它连不上
-      const stall = LOCAL ? setTimeout(() => { if (token === this.token) a.pause(); fail(); }, 8000) : 0;
+      // 手机网页版：信号差时在线朗读可能既不出声也不报错，等太久就当它连不上。单词还有第二个来源，早点换
+      const stall = LOCAL ? setTimeout(() => { if (token === this.token) a.pause(); fail(); }, url.includes('dictvoice') ? 1500 : 8000) : 0;
       a.onplaying = () => { clearTimeout(stall); onStart?.(); };
       a.onended = resolve;
       let failed = false;
@@ -154,12 +162,15 @@ const Audio_ = {
         if (failed) return; // onerror 和 play() 会各报一次
         failed = true;
         if (token !== this.token || e?.name === 'AbortError') return resolve();
-        // 手机网页版：在线朗读连不上时，改用手机自带的朗读
+        // 手机网页版：单词的来源放不出来时换句子的来源，在线朗读都连不上时改用手机自带的朗读
+        const alt = LOCAL && window.CHUANTING.altUrl?.(url, e);
+        if (alt) return this.playUrl(alt, token, onStart).then(resolve, reject);
         if (LOCAL && window.CHUANTING.fallbackSpeech) return window.CHUANTING.fallbackSpeech(url, () => token !== this.token, onStart).then(resolve, reject);
         reject(new Error('语音加载失败'));
       };
       a.onerror = fail;
-      a.play().catch(fail);
+      if (!LOCAL) a.play().catch(fail);
+      else window.CHUANTING.rewind(a).then(() => (token === this.token ? a.play() : clearTimeout(stall))).catch(fail);
     });
   },
   beep(token) {
@@ -184,7 +195,7 @@ const Audio_ = {
     this.playing(true);
     try {
       // 纯单词：只读单词或词组本身（sb / sth 读成 somebody / something）
-      if (card.drill === 'word') { await this.playUrl(this.url(card.spoken_key || card.key, { slow }), token); return; }
+      if (card.drill === 'word') { await this.playUrl(this.url(card.spoken_key || card.key, { slow, word: true }), token); return; }
       if (P.mode === 'full' || card.kind === 'sentence') { await this.playUrl(this.url(card.sentence, { slow }), token); return; }
       for (const s of card.segments) {
         if (token !== this.token) return;
@@ -430,8 +441,7 @@ function showWordCard(c) {
   Keyboard.show($('#typer-box'));
   setTimeout(updateTapTip, 900, true);
   Audio_.playCloze(c);
-  const next = P.cards[P.i + 1];
-  if (next) Audio_.prefetch(next);
+  P.cards.slice(P.i + 1, P.i + 3).forEach((x) => Audio_.prefetch(x)); // 提前载两个：对战时短的词几下就拼完了
   if (!n) finish(true); // 没有要拼的字母（极少见），直接算过
 }
 
@@ -677,7 +687,8 @@ async function finish(correct) {
     // 纯单词：焦点留在拼写框，手机键盘不收起，回车就是下一个
     if (token === P.token) { $('#next').disabled = false; $('#known-btn').disabled = !st.saved; if (word) TypeInput.focus(); else $('#next').focus(); Keyboard.show(typingSpot()); }
   }
-  if (token === P.token) Audio_.say(word ? c.spoken_key || c.key : c.sentence);
+  // 对战里拼对了不再读一遍：刚听过，接着就点下一个，从头重读只会听到半截，还把正在读的打断。没拼出来的再读一遍
+  if (token === P.token && !(P.battle && correct)) Audio_.say(word ? c.spoken_key || c.key : c.sentence, { word });
 }
 
 async function nextCard() {
@@ -1131,7 +1142,7 @@ function renderCands() {
   $$('#cands .cand').forEach((row) => {
     const key = row.dataset.key;
     row.querySelector('input').addEventListener('change', (e) => { e.target.checked ? D.selected.add(key) : D.selected.delete(key); updateSel(); });
-    row.querySelector('.say').addEventListener('click', () => Audio_.say(key.replace(/\bsb\b/g, 'somebody').replace(/\bsth\b/g, 'something')));
+    row.querySelector('.say').addEventListener('click', () => Audio_.say(key.replace(/\bsb\b/g, 'somebody').replace(/\bsth\b/g, 'something'), { word: true }));
     row.querySelector('.known')?.addEventListener('click', async () => {
       await api('/api/known', { json: { key, on: true } });
       D.doc.cands = D.doc.cands.filter((c) => c.key !== key);
@@ -1176,6 +1187,7 @@ const MASTERED_DAYS = 60; // 和 chuanting/srs.py、mobile/lib/srs.js 一致：�
 async function loadWords() {
   [WORDS, GROUPS] = await Promise.all([api('/api/items'), api('/api/groups')]);
   $('#words-sub').textContent = WORDS.length ? `${WORDS.length} 个` : '';
+  $('#words-tip').hidden = !WORDS.length;
   const have = new Set(WORDS.map((w) => w.key));
   for (const k of [...WSEL.keys()]) if (!have.has(k)) WSEL.delete(k);
   renderWords();
@@ -1291,7 +1303,18 @@ function renderWords() {
       + (wSelecting ? '<span class="w-check" aria-hidden="true"></span>' : '')
       + `<span class="k">${esc(w.key)}</span>`
       + (w.kind !== 'word' && mode !== 'kind' ? `<span class="kind-tag">${KIND_NAME[w.kind] || ''}</span>` : '')
-      + `<span class="tr">${esc(w.translation)}</span><span class="due ${due ? 'is-due' : ''}">${w.contexts ? `${w.contexts} 句 · ` : ''}${txt}</span></div>`;
+      + `<span class="tr">${esc(w.translation)}</span><span class="due ${due ? 'is-due' : ''}">${w.contexts ? `${w.contexts} 句 · ` : ''}${txt}</span>`
+      // 手机上左滑才露出来，电脑上鼠标指着才出现（app.css）；键盘和读屏用点开以后的“从生词本删除”
+      + (wSelecting ? '' : '<span class="w-del" aria-hidden="true">删除</span>') + '</div>';
+  };
+  // 改名、删除收在“⋯”里，折叠着也点得到。切成几个小组时只放在显示出来的第一个小组上
+  const moreHtml = (g) => {
+    const own = !wSelecting && g.gid && g === WORD_GROUPS.find((x) => x.gid === g.gid) && GROUPS.find((x) => x.id === g.gid);
+    if (!own) return '';
+    const n = own.keys.length;
+    return `<label class="w-more"><select data-more="${esc(own.id)}" aria-label="管理分组 ${esc(own.name)}"><option value="" selected disabled hidden>管理分组</option>`
+      + `<option value="rename">改名…</option><option value="del">删除分组${n ? '，词留着' : ''}</option>`
+      + (n ? `<option value="del-words">连 ${n} 个词一起删除</option>` : '') + '</select></label>';
   };
   const headHtml = (g, gi, open) => {
     const p = progressOf(g.items);
@@ -1302,7 +1325,7 @@ function renderWords() {
       + `<div class="w-group__main"><div class="w-group__title"><b>${esc(g.label)}</b><span class="muted">${g.items.length} 个</span></div>`
       + (g.items.length ? `<div class="w-prog"><span class="w-prog__bar" aria-hidden="true"><i style="width:${(p.learned / p.n) * 100}%"></i><i class="is-m" style="width:${(p.mastered / p.n) * 100}%"></i></span>`
         + `<span class="w-prog__txt">已学 ${p.learned}/${p.n} · 今天到期 ${p.due} · 已掌握 ${p.mastered}</span></div>` : '<div class="w-prog__txt muted">还没有词</div>')
-      + '</div>'
+      + '</div>' + moreHtml(g)
       // 两小组按钮各自不断行：手机上放不下时整组换到下一行，而不是把每个按钮挤成竖排
       + (g.items.length ? `<div class="w-group__acts"><span class="w-group__set"><span class="muted">练这组</span>`
         + `<button class="text-btn" data-drill-g="${gi}" data-drill="context">语境句</button>`
@@ -1311,9 +1334,6 @@ function renderWords() {
         + '</div>' : '')
       + '</div>';
   };
-  // 改名、删除放在这个分组显示出来的第一个小组下面（切成几个小组时只放一次）
-  const footHtml = (g) => (g.gid && g === WORD_GROUPS.find((x) => x.gid === g.gid)
-    ? `<div class="w-group-foot"><button class="text-btn" data-rename="${esc(g.gid)}">改名</button><button class="text-btn danger" data-del-group="${esc(g.gid)}">删除分组</button><span class="muted">删除分组不会删掉里面的词</span></div>` : '');
   let html = '';
   if (mode === 'mine' && !GROUPS.length && !q) {
     html += `<div class="empty-row">还没有自己的分组。点“新建分组”建一个空组，或者点“多选”勾选几个词，再从底部“加入分组”。</div>`;
@@ -1321,7 +1341,7 @@ function renderWords() {
   html += WORD_GROUPS.map((g, gi) => {
     const open = isOpen(g, gi);
     if (mode === 'none' && WORD_GROUPS.length === 1) return g.items.map((w) => rowHtml(w, g)).join('');
-    return headHtml(g, gi, open) + (open ? g.items.map((w) => rowHtml(w, g)).join('') + footHtml(g) : '');
+    return headHtml(g, gi, open) + (open ? g.items.map((w) => rowHtml(w, g)).join('') : '');
   }).join('');
   $('#word-list').innerHTML = list.length || (mode === 'mine' && GROUPS.length) ? html
     : `<div class="empty-row">${WORDS.length ? '没有匹配的词。' : '生词本是空的。去“文档”扫描一篇文章，把生词勾选进来。'}</div>`;
@@ -1351,11 +1371,14 @@ function renderWords() {
     for (const w of g.items) { if (c.checked) selAdd(w.key, g.gid); else WSEL.delete(w.key); }
     renderWords();
   }));
-  $$('[data-rename]').forEach((b) => b.addEventListener('click', () => renameGroup(b.dataset.rename)));
-  $$('[data-del-group]').forEach((b) => b.addEventListener('click', () => deleteGroup(b.dataset.delGroup)));
+  $$('[data-more]').forEach((s) => s.addEventListener('change', () => {
+    const v = s.value;
+    s.value = '';
+    if (v === 'rename') renameGroup(s.dataset.more); else if (v) deleteGroup(s.dataset.more, v === 'del-words');
+  }));
   $$('#word-list .w-row').forEach((row) => {
     const act = () => (wSelecting ? toggleSel(row) : toggleWord(row));
-    row.addEventListener('click', act);
+    row.addEventListener('click', (e) => (e.target.closest('.w-del') ? removeWords([ROWS.get(row.dataset.row).key]) : act()));
     row.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); act(); } });
   });
 }
@@ -1395,6 +1418,7 @@ function updateSelBar() {
     + '<option value="__new">＋ 新建分组…</option>';
   $('#w-bar-group').disabled = !n;
   $('#w-bar-remove').hidden = !(n && [...WSEL.values()].some((s) => s.size));
+  $('#w-bar-del').disabled = !n;
   $$('[data-sel-drill]').forEach((b) => { b.disabled = !n; });
   $('#w-bar-room').hidden = !ROOM_BASE;
   $$('[data-sel-room]').forEach((b) => { b.disabled = !n; });
@@ -1419,11 +1443,37 @@ async function renameGroup(id) {
   try { await api(`/api/groups/${encodeURIComponent(id)}`, { method: 'PATCH', json: { name } }); await loadWords(); }
   catch (e) { toast(e.message); }
 }
-async function deleteGroup(id) {
+// ---------- 删除：不先问，删完给几秒钟“撤销”；一次删很多个词时先问一句 ----------
+const UNDO_MS = 8000, ASK_OVER = 20;
+const askRemove = (n) => n <= ASK_OVER || confirm(`从生词本删除这 ${n} 个词？练习进度也会一起删掉。`);
+async function undoDelete(back) {
+  try { await back(); toast('已恢复'); } catch (e) { toast(e.message); }
+  loadWords();
+}
+const restoreWords = (undo) => api('/api/items/restore', { json: { undo } });
+async function removeWords(keys) {
+  if (!askRemove(keys.length)) return false;
+  try {
+    const { removed, undo } = await api('/api/items/delete', { json: { keys } });
+    const name = keys[0].length > 24 ? keys[0].slice(0, 24) + '…' : keys[0];
+    toast(keys.length === 1 ? `已删除“${name}”` : `已删除 ${removed} 个词`, UNDO_MS, () => undoDelete(() => restoreWords(undo)));
+    await loadWords();
+    return true;
+  } catch (e) { toast(e.message); return false; }
+}
+/** withWords：里面的词也从生词本删掉 */
+async function deleteGroup(id, withWords = false) {
   const g = GROUPS.find((x) => x.id === id);
-  if (!g || !confirm(`删除分组“${g.name}”？里面的 ${g.keys.length} 个词还留在生词本里。`)) return;
-  try { await api(`/api/groups/${encodeURIComponent(id)}`, { method: 'DELETE' }); toast('已删除分组'); await loadWords(); }
-  catch (e) { toast(e.message); }
+  if (!g || (withWords && !askRemove(g.keys.length))) return;
+  try {
+    await api(`/api/groups/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    const gone = withWords ? await api('/api/items/delete', { json: { keys: g.keys } }) : null;
+    toast(`已删除分组“${g.name}”${gone ? `和 ${gone.removed} 个词` : ''}`, UNDO_MS, () => undoDelete(async () => {
+      if (gone) await restoreWords(gone.undo); // 先放回词，分组才收得进去
+      await api('/api/groups', { json: g });
+    }));
+  } catch (e) { toast(e.message); }
+  await loadWords();
 }
 async function addKeysToGroup(id, keys) {
   try {
@@ -1466,6 +1516,10 @@ $('#w-bar-remove').addEventListener('click', async () => {
     setSelecting(false);
     loadWords();
   } catch (e) { toast(e.message); }
+});
+$('#w-bar-del').addEventListener('click', async () => {
+  const keys = [...WSEL.keys()];
+  if (keys.length && await removeWords(keys)) setSelecting(false);
 });
 $$('[data-sel-drill]').forEach((b) => b.addEventListener('click', () => {
   const keys = [...WSEL.keys()];
@@ -1523,10 +1577,7 @@ async function toggleWord(row) {
     await api(`/api/groups/${encodeURIComponent(where.gid)}/items`, { json: { remove: [it.key] } });
     loadWords();
   });
-  div.querySelector('.del').addEventListener('click', async () => {
-    await api(`/api/item?key=${encodeURIComponent(it.key)}`, { method: 'DELETE' });
-    loadWords();
-  });
+  div.querySelector('.del').addEventListener('click', () => removeWords([it.key]));
   div.querySelector('.regen').addEventListener('click', async () => {
     loading(true, 'AI 正在重新编句子…');
     try {
@@ -1542,6 +1593,7 @@ async function toggleWord(row) {
   });
 }
 
+Swipe.init($('#word-list'), '.w-row', '.w-del');
 $('#w-search').addEventListener('input', renderWords);
 $('#w-group').addEventListener('change', () => { lsSet('chuanting.wgroup', $('#w-group').value); renderWords(); });
 $('#w-chunk').addEventListener('change', () => { lsSet('chuanting.wchunk', $('#w-chunk').value); renderWords(); });

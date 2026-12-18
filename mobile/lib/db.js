@@ -21,6 +21,8 @@ export function memoryDB() {
       return v[cfg.keyPath];
     },
     async del(s, k) { data[s].delete(k); },
+    async putAll(s, list) { for (const v of list) await this.put(s, v); },
+    async delAll(s, keys) { for (const k of keys) data[s].delete(k); },
     async clear(s) { data[s].clear(); },
   };
 }
@@ -52,6 +54,9 @@ export function indexedDBStore(name = 'chuanting', idb = globalThis.indexedDB) {
     all: (s) => run(s, 'readonly', (st) => st.getAll()),
     put: (s, v) => run(s, 'readwrite', (st) => st.put(v)),
     del: (s, k) => run(s, 'readwrite', (st) => st.delete(k)),
+    // 一批放在同一个事务里：几百个词也是一下子，而且要么全成、要么全不成
+    putAll: (s, list) => run(s, 'readwrite', (st) => { for (const v of list) st.put(v); }),
+    delAll: (s, keys) => run(s, 'readwrite', (st) => { for (const k of keys) st.delete(k); }),
     clear: (s) => run(s, 'readwrite', (st) => st.clear()),
   };
 }

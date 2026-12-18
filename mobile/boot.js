@@ -14,22 +14,54 @@ async function gunzipJSON(url) {
 }
 
 // ---------- 朗读 ----------
-// 在线：百度翻译的发音（国内能直连，能读整句）。页面设了 no-referrer，请求不带来源网址，否则它会拒绝。
-// 离线或出错：手机自带的朗读（speechSynthesis）。
+// 单词、词组：有道词典的发音（大多是真人录音，比百度的清楚自然；百度每个词前面还有半秒空白）。它读不了整句，没有的词换百度。
+// 句子：百度翻译的发音（国内能直连，能读整句）。页面设了 no-referrer，请求不带来源网址，否则它会拒绝。
+// 离线或都连不上：手机自带的朗读（speechSynthesis）。
 let tts = { engine: 'baidu-us', rate: '-5%' };
 const SPD = { '-20%': 3, '-10%': 4, '-5%': 4, '+0%': 5, '+10%': 6 };
-const audio = new Audio();
-audio.preload = 'auto';
-const preloaded = [];
-const SILENCE = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=';
-let unlocked = false;
-audio.addEventListener('playing', () => { unlocked = true; });
+const WORD_RATE = { '-20%': 0.85, '-10%': 0.93, '+0%': 1.05, '+10%': 1.1 }; // 有道不能选语速，用播放速度调；真人录音本身就是“适中”
+const WORD = 'https://dict.youdao.com/dictvoice?';
+const noWord = new Set(); // 有道没有的词，这次打开网页里不再去问
+let wordMiss = 0;         // 有道连着几次放不出来：3 次就当它连不上，都用百度；重新连上网再试
 
-function ttsUrl(text, { slow = false } = {}) {
-  if (tts.engine === 'device' || navigator.onLine === false) return `speech:${slow ? 'slow:' : ''}${encodeURIComponent(text)}`;
+function sentenceUrl(text, slow) {
   const lan = tts.engine === 'baidu-uk' ? 'uk' : 'en';
   return `https://fanyi.baidu.com/gettts?lan=${lan}&text=${encodeURIComponent(text)}&spd=${slow ? 2 : SPD[tts.rate] ?? 4}&source=web`;
 }
+/** word：读的是单词或词组（不是句子，也不是句子里的一段：一句话里不能混着两种声音）。# 后面是播放速度，不会发给服务器 */
+function ttsUrl(text, { slow = false, word = false } = {}) {
+  if (tts.engine === 'device' || navigator.onLine === false) return `speech:${slow ? 'slow:' : ''}${encodeURIComponent(text)}`;
+  if (!word || wordMiss >= 3 || noWord.has(text)) return sentenceUrl(text, slow);
+  const rate = slow ? 0.75 : WORD_RATE[tts.rate] ?? 1;
+  return `${WORD}audio=${encodeURIComponent(text)}&type=${tts.engine === 'baidu-uk' ? 1 : 2}${rate === 1 ? '' : `#${rate}`}`;
+}
+const wordOf = (url) => (url.startsWith(WORD) ? new URL(url).searchParams.get('audio') : null);
+
+// 四个播放器轮着用：一个在放，另外几个先把后面的词载好，轮到时马上出声（有道的读音浏览器不存，到时候再下会慢）。
+// iPhone 上没在点按里放过声音的播放器不能自动出声，所以只用这几个“解锁”过的，不临时新建。
+const makePlayer = () => {
+  const p = { el: new Audio(), url: '', open: false };
+  p.el.preload = 'auto';
+  p.el.addEventListener('playing', () => { p.open = true; if (p.url.startsWith(WORD)) wordMiss = 0; });
+  return p;
+};
+const players = [makePlayer(), makePlayer(), makePlayer(), makePlayer()]; // 最近用过的在后面
+let current = players[0];
+const preloaded = [];
+/** 找一个载好这个网址的播放器；没有就让最久没用的那个去载（正在放的不动） */
+function playerFor(url) {
+  const p = players.find((x) => x.url === url && !x.el.error) || players.find((x) => x !== current);
+  players.push(...players.splice(players.indexOf(p), 1));
+  if (p.url !== url || p.el.error) {
+    p.url = url;
+    p.el.onplaying = p.el.onended = p.el.onerror = null;
+    p.el.src = url;
+  }
+  return p;
+}
+// 0.1 秒的静音。长度是 0 的话 iPhone 会当成坏文件，播放器解不了锁
+const SILENCE = `data:audio/wav;base64,${btoa(String.fromCharCode(...new Uint8Array(new Uint32Array([
+  0x46464952, 36 + 1600, 0x45564157, 0x20746d66, 16, 0x00010001, 8000, 16000, 0x00100002, 0x61746164, 1600]).buffer)) + '\0'.repeat(1600))}`;
 
 function pickVoice(lang) {
   const voices = speechSynthesis.getVoices();
@@ -79,16 +111,50 @@ function parseSpeech(url) {
 
 const hooks = {
   ttsUrl,
-  sharedAudio(url) { audio.pause(); audio.src = url; audio.playbackRate = 1; return audio; },
+  sharedAudio(url) {
+    const [bare, rate] = url.split('#');
+    current.el.pause();
+    current = playerFor(bare);
+    const a = current.el;
+    a.defaultPlaybackRate = a.playbackRate = Number(rate) || 1;
+    return a;
+  },
+  /** 重听之前回到开头。读完的不用动，play() 自己会从头放；读到一半的要等它真的回到开头。
+   *  在 iPhone 上，改完 currentTime 马上 play()，多半会停在 0 秒一直不出声，也不报错 */
+  rewind(a) {
+    if (a.ended || !a.currentTime) return Promise.resolve();
+    return new Promise((done) => {
+      a.addEventListener('seeked', done, { once: true });
+      setTimeout(done, 300);
+      a.currentTime = 0;
+    });
+  },
+  /** 有道放不出来时换成百度的网址；本来就是百度的，或者是浏览器不让自动出声，返回 null */
+  altUrl(url, error) {
+    const text = wordOf(url);
+    if (text == null || error?.name === 'NotAllowedError') return null;
+    noWord.add(text);
+    wordMiss++;
+    return sentenceUrl(text, url.endsWith('#0.75'));
+  },
   speak(url, cancelled, onStart) { const [text, slow] = parseSpeech(url); return speakText(text, slow, cancelled, onStart); },
   stopSpeech() { if ('speechSynthesis' in window) speechSynthesis.cancel(); },
   fallbackSpeech(url, cancelled, onStart) {
     const q = new URL(url).searchParams;
-    return speakText(q.get('text') || '', q.get('spd') === '2', cancelled, onStart);
+    return speakText(q.get('text') || q.get('audio') || '', q.get('spd') === '2' || url.endsWith('#0.75'), cancelled, onStart);
   },
   prefetchAudio(url) {
     if (url.startsWith('speech:')) return Promise.resolve();
-    // 在线朗读不允许脚本读取内容，只能让浏览器预先下载到缓存
+    const text = wordOf(url);
+    if (text != null) {
+      const bare = url.split('#')[0], p = playerFor(bare);
+      // 有道没有这个词：先把百度的载好（正在放的那个归 app.js 管）
+      if (p !== current) p.el.onerror = () => { noWord.add(text); hooks.prefetchAudio(sentenceUrl(text, false)); };
+      // 有道偶尔会卡住好几秒：1.5 秒还没载好，就把百度的也载上备着，轮到它时没声音马上能换
+      setTimeout(() => { if (p.url === bare && !p.el.error && p.el.readyState < 3) hooks.prefetchAudio(sentenceUrl(text, false)); }, 1500);
+      return Promise.resolve();
+    }
+    // 百度的会留在浏览器缓存里，用临时的播放器下载就行（不允许脚本读取内容，不能用 fetch）
     const a = new Audio();
     a.preload = 'auto';
     a.src = url;
@@ -96,14 +162,21 @@ const hooks = {
     if (preloaded.length > 24) preloaded.shift();
     return Promise.resolve();
   },
-  /** 在点按里用一段静音“解锁”共用播放器和手机朗读，返回解开了没有。没解开的话，下一次点按再试 */
+  /** 在点按里用一段静音“解锁”几个播放器和手机朗读，返回都解开了没有。没解开的话，下一次点按再试 */
   async unlockAudio() {
-    if (unlocked) return true;
-    if (!audio.paused && audio.src !== SILENCE) return false; // 正要放真的声音，别打断它；它响了就算解开
+    const shut = players.filter((p) => !p.open);
+    if (!shut.length) return true;
     if ('speechSynthesis' in window && !speechSynthesis.speaking) { const u = new SpeechSynthesisUtterance(''); u.volume = 0; speechSynthesis.speak(u); }
-    audio.src = SILENCE;
-    try { await audio.play(); unlocked = true; } catch { /* 这次点按不算数 */ }
-    return unlocked;
+    await Promise.all(shut.map(async (p) => {
+      if (!p.el.paused && p.url) return; // 正要放真的声音，别打断它；它响了就算解开
+      const was = p.url;
+      p.url = '';
+      p.el.onplaying = p.el.onended = p.el.onerror = null;
+      p.el.src = SILENCE;
+      try { await p.el.play(); p.open = true; } catch { /* 这次点按不算数 */ }
+      if (was && !p.url) { p.url = was; p.el.src = was; } // 本来载着后面的词：接着载
+    }));
+    return players.every((p) => p.open);
   },
 };
 
@@ -153,7 +226,7 @@ async function boot() {
   navigator.storage?.persist?.().catch(() => {});
   window.__ctReady();
   dict.start().catch(() => {}); // 下不来会自己再试；用到时还会再试并提示
-  window.addEventListener('online', () => dict.start().catch(() => {}));
+  window.addEventListener('online', () => { wordMiss = 0; noWord.clear(); dict.start().catch(() => {}); });
 }
 
 boot().catch((e) => {

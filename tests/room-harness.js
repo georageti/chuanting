@@ -44,7 +44,7 @@ function harness({ search = '', info = {}, confirmAnswer = true, items = [], gro
     });
     return elements.get(selector);
   };
-  const calls = [], sockets = [], prefetched = [];
+  const calls = [], sockets = [], prefetched = [], said = []; // said：拼完以后又读了一遍的词
   const net = { createFails: 0, infoFails: 0, infoError: null, ...netInit };
   const json = (data, status = 200) => ({ ok: status < 400, status, headers: { get: () => 'application/json' }, json: async () => plain(data) });
   const meta = { code: 'K7M2QX', kind: 'battle', title: 'Unit 3', creator: '老张', count: 3, createdAt: 0,
@@ -78,6 +78,10 @@ function harness({ search = '', info = {}, confirmAnswer = true, items = [], gro
     if (url === '/api/items') return json(items);
     if (url === '/api/docs') return json(docs);
     if (url === '/api/groups') return json(groups);
+    if (url === '/api/items/delete') return json({ removed: body.keys.length, undo: 'u1' });
+    if (url === '/api/items/restore') return json({ restored: 1 });
+    if (url === '/api/known') return json([]);
+    if (url.startsWith('/api/groups/')) return json({ ok: true });
     if (url === '/api/items/direct') return json({ added: body.items.length, keys: body.items.map((i) => i.key) });
     if (url === '/api/review') throw new Error('对战里不该写复习记录');
     throw new Error(`Unexpected HTTP request: ${url}`);
@@ -86,7 +90,7 @@ function harness({ search = '', info = {}, confirmAnswer = true, items = [], gro
   const selRoom = [{ dataset: { selRoom: 'battle' }, disabled: false, handlers: {}, addEventListener(type, fn) { this.handlers[type] = fn; } }];
   const aiOnly = [{ hidden: false }, { hidden: false }]; // 设置页里只有用 AI 时才有用的几行
   const groupsOf = { '[data-sel-room]': selRoom, '[data-ai-only]': aiOnly };
-  const copied = [];
+  const copied = [], asked = []; // asked：弹过的确认框
   const context = vm.createContext({
     document: { querySelector: element, querySelectorAll: (s) => groupsOf[s] || [], body: element('body'), addEventListener() {},
       createElement: (tag) => element(`new ${tag}`),
@@ -94,22 +98,23 @@ function harness({ search = '', info = {}, confirmAnswer = true, items = [], gro
     fetch, crypto: globalThis.crypto, navigator: { userAgent: 'node', share,
       clipboard: { writeText: async (t) => { if (copy !== 'clipboard') throw new Error('NotAllowedError'); copied.push(t); } } },
     WebSocket: class extends FakeWS { constructor(url) { super(url, sockets); } },
-    prompt: () => '小王', confirm: () => confirmAnswer,
+    prompt: () => '小王', confirm: (text) => { asked.push(text); return confirmAnswer; },
     matchMedia: () => ({ matches: true }), location: { hash: '', search, pathname: '/', hostname: 'ting.chuanstudio.cn' },
     history: { replaceState() {} }, URLSearchParams,
     setTimeout: (fn) => { fn(); return 0; }, clearTimeout() {}, setInterval: () => 0, clearInterval() {}, console,
   });
   vm.runInContext(['typer.js', 'touch.js', 'app.js', 'room.js', 'battle.js'].map((f) => fs.readFileSync(path.join(WEB, f), 'utf8')).join('\n')
     + '\nglobalThis.testAPI = { P, BT, BT_NET, SU, WL, WSEL, nextCard, typeChar, giveUp, Audio_, openSetup, createBattle, openRoom, roomId,'
-    + ' listWords, loadWordList, netLogText, battlePing, battleAlive, battleAwake, battleWordOk, battleInvite, battleTitles, setProvider, showTab, loadHome, setSelecting, updateSelBar, setWords: (w) => { WORDS = w; } };', context);
+    + ' listWords, loadWordList, netLogText, battlePing, battleAlive, battleAwake, battleWordOk, battleInvite, battleTitles, setProvider, showTab, loadHome, setSelecting, updateSelBar, removeWords, deleteGroup, loadWords, setWords: (w) => { WORDS = w; } };', context);
   const app = context.testAPI;
-  app.Audio_.playCloze = app.Audio_.say = app.Audio_.stop = () => {};
+  app.Audio_.playCloze = app.Audio_.stop = () => {};
+  app.Audio_.say = (text, opts) => said.push([text, !!opts?.word]);
   app.Audio_.prefetch = (c) => prefetched.push(c.key);
   const flush = () => new Promise((r) => setImmediate(r));
   const type = (word) => { for (const ch of word) app.typeChar(ch); };
   const ws = () => sockets.at(-1);
   const room = () => calls.filter(([u]) => u.startsWith(ROOM)).map(([u, b]) => [u.slice(ROOM.length).replace(/\?token=.*/, ''), b]);
-  return { ...app, element, calls, room, sockets, ws, prefetched, flush, type, net, selRoom, aiOnly, copied };
+  return { ...app, element, calls, room, sockets, ws, prefetched, said, flush, type, net, selRoom, aiOnly, copied, asked };
 }
 
 // 服务器发来的状态（只填测试关心的字段）
