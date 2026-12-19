@@ -3,6 +3,7 @@ import * as lx from './lib/lexicon.js';
 import { indexedDBStore } from './lib/db.js';
 import { createApi } from './lib/local-api.js';
 import { dictLoader } from './lib/dict.js';
+import { readable } from './lib/extract.js';
 
 const say = (on, text) => { try { window.loading?.(on, text); } catch { /* 界面还没准备好 */ } };
 
@@ -28,11 +29,13 @@ function sentenceUrl(text, slow) {
   const lan = tts.engine === 'baidu-uk' ? 'uk' : 'en';
   return `https://fanyi.baidu.com/gettts?lan=${lan}&text=${encodeURIComponent(text)}&spd=${slow ? 2 : SPD[tts.rate] ?? 4}&source=web`;
 }
-/** word：读的是单词或词组（不是句子，也不是句子里的一段：一句话里不能混着两种声音）。# 后面是播放速度，不会发给服务器 */
+/** word：读的是单词或词组（不是句子，也不是句子里的一段：一句话里不能混着两种声音）。# 后面是播放速度，不会发给服务器。
+ *  慢速用百度：它能真的慢慢念，有道的录音只能拉长，拉多了发闷、带金属声 */
 function ttsUrl(text, { slow = false, word = false } = {}) {
+  text = readable(text); // 音标、词性、中文用英文嗓音念出来是一串怪声
   if (tts.engine === 'device' || navigator.onLine === false) return `speech:${slow ? 'slow:' : ''}${encodeURIComponent(text)}`;
-  if (!word || wordMiss >= 3 || noWord.has(text)) return sentenceUrl(text, slow);
-  const rate = slow ? 0.75 : WORD_RATE[tts.rate] ?? 1;
+  if (!word || slow || wordMiss >= 3 || noWord.has(text)) return sentenceUrl(text, slow);
+  const rate = WORD_RATE[tts.rate] ?? 1;
   return `${WORD}audio=${encodeURIComponent(text)}&type=${tts.engine === 'baidu-uk' ? 1 : 2}${rate === 1 ? '' : `#${rate}`}`;
 }
 const wordOf = (url) => (url.startsWith(WORD) ? new URL(url).searchParams.get('audio') : null);
@@ -63,10 +66,13 @@ function playerFor(url) {
 const SILENCE = `data:audio/wav;base64,${btoa(String.fromCharCode(...new Uint8Array(new Uint32Array([
   0x46464952, 36 + 1600, 0x45564157, 0x20746d66, 16, 0x00010001, 8000, 16000, 0x00100002, 0x61746164, 1600]).buffer)) + '\0'.repeat(1600))}`;
 
+// 苹果设备自带一批搞怪的声音（Albert、Bad News、Bells…），排在最前面，随便挑第一个就会念得像怪叫
+const JOKE = /^(Albert|Bad News|Bahh|Bells|Boing|Bubbles|Cellos|Deranged|Good News|Hysterical|Jester|Organ|Pipe Organ|Superstar|Trinoids|Whisper|Wobble|Zarvox|Fred|Junior|Kathy|Ralph)\b/i;
 function pickVoice(lang) {
-  const voices = speechSynthesis.getVoices();
-  return voices.find((v) => v.lang === lang && /Samantha|Daniel|Karen|Google|Siri/i.test(v.name))
-    || voices.find((v) => v.lang === lang) || voices.find((v) => v.lang.startsWith('en'));
+  const voices = speechSynthesis.getVoices().filter((v) => !JOKE.test(v.name));
+  const of = (v) => v.lang.replace('_', '-'); // 有的安卓写成 en_US
+  return voices.find((v) => of(v) === lang && /Samantha|Daniel|Karen|Google|Siri/i.test(v.name))
+    || voices.find((v) => of(v) === lang) || voices.find((v) => v.lang.startsWith('en'));
 }
 
 // 有的安卓浏览器（包括微信里的）有这个接口却不出声，也从不说读完了：3 秒没开始就当它读不了；开始以后按句子长短给足时间，不截断长句
@@ -135,13 +141,13 @@ const hooks = {
     if (text == null || error?.name === 'NotAllowedError') return null;
     noWord.add(text);
     wordMiss++;
-    return sentenceUrl(text, url.endsWith('#0.75'));
+    return sentenceUrl(text, false);
   },
   speak(url, cancelled, onStart) { const [text, slow] = parseSpeech(url); return speakText(text, slow, cancelled, onStart); },
   stopSpeech() { if ('speechSynthesis' in window) speechSynthesis.cancel(); },
   fallbackSpeech(url, cancelled, onStart) {
     const q = new URL(url).searchParams;
-    return speakText(q.get('text') || q.get('audio') || '', q.get('spd') === '2' || url.endsWith('#0.75'), cancelled, onStart);
+    return speakText(q.get('text') || q.get('audio') || '', q.get('spd') === '2', cancelled, onStart);
   },
   prefetchAudio(url) {
     if (url.startsWith('speech:')) return Promise.resolve();

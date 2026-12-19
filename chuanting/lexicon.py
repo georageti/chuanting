@@ -37,7 +37,7 @@ def word(w: str) -> dict | None:
 
 
 @lru_cache(maxsize=200_000)
-def _form(f: str) -> str | None:
+def form(f: str) -> str | None:
     row = _db().execute("SELECT base FROM forms WHERE f=?", (f,)).fetchone()
     return row[0] if row else None
 
@@ -48,7 +48,7 @@ def lemma(t: str) -> str:
     t = t.lower().replace("’", "'")
     if t.endswith("'s"):
         t = t[:-2]
-    base = _form(t)
+    base = form(t)
     if base:
         return base
     if word(t):
@@ -60,9 +60,9 @@ def lemma(t: str) -> str:
             # stopped → stopp → stop
             if suffix in ("ed", "ing") and not repl and len(cand) > 3 and cand[-1] == cand[-2]:
                 if word(cand[:-1]):
-                    return _form(cand[:-1]) or cand[:-1]
+                    return form(cand[:-1]) or cand[:-1]
             if word(cand):
-                return _form(cand) or cand
+                return form(cand) or cand
     return t
 
 

@@ -59,18 +59,55 @@ export async function unzipEntry(buf, wanted) {
   return null;
 }
 
-export async function docxToText(buf) {
-  const xml = await unzipEntry(buf, 'word/document.xml');
-  if (!xml) throw new UnsupportedFile('这个 Word 文件里没有正文');
-  const doc = new TextDecoder().decode(xml);
-  const paras = [];
-  for (const p of doc.match(/<w:p[ >][\s\S]*?<\/w:p>/g) || []) {
-    const text = (p.match(/<w:t[^>]*>[^<]*<\/w:t>|<w:tab\/>|<w:br\/>/g) || [])
-      .map((t) => (t.startsWith('<w:t') ? t.replace(/<[^>]+>/g, '') : ' ')).join('');
-    if (text.trim()) paras.push(text);
+const ENTITIES = { lt: '<', gt: '>', quot: '"', apos: "'", amp: '&' };
+const unescapeXml = (s) => s.replace(/&(?:#x([0-9a-f]+)|#([0-9]+)|(lt|gt|quot|apos|amp));/gi,
+  (m, hex, dec, name) => (name ? ENTITIES[name.toLowerCase()] : String.fromCodePoint(hex ? parseInt(hex, 16) : +dec)));
+
+/** 按文档里的顺序取出每一段；表格一行算一段（格子之间用制表符隔开），文本框里的字接在所在段落后面。
+ *  标签一层层套着（段落里有文本框，文本框里又有段落），所以逐个标签走，不能用一条正则切段落 */
+export function docxBlocks(xml) {
+  const top = { blocks: [] };
+  const stack = [top]; // 正在里面的段落、行、格子
+  const here = () => stack.at(-1);
+  let skip = 0; // 文本框的旧格式副本（mc:Fallback）、已经删掉的字（w:del）
+  const emit = (f, text) => f.blocks.push(text);
+  for (const m of xml.matchAll(/<(\/?)([A-Za-z][\w.-]*:)?([A-Za-z]+)((?:\s[^<>]*?)?)(\/?)>([^<]*)/g)) {
+    const [, close, prefix = '', name, , selfClose, text] = m;
+    if (name === 'Fallback' || (prefix === 'w:' && name === 'del')) { if (!selfClose) skip += close ? -1 : 1; continue; }
+    if (skip || prefix !== 'w:') continue;
+    const cur = here();
+    if (name === 'p') {
+      if (selfClose) continue;
+      if (!close) stack.push({ type: 'p', buf: '', blocks: [] });
+      else { stack.pop(); emit(here(), cur.buf); here().blocks.push(...cur.blocks); }
+    } else if (name === 'tc' || name === 'tr') {
+      if (selfClose) continue;
+      if (!close) stack.push({ type: name, blocks: [], cells: [] });
+      else {
+        stack.pop();
+        if (name === 'tc') { const c = cur.blocks.filter((b) => b.trim()); if (c.length) (here().cells || []).push(c); }
+        else if (cur.cells.every((c) => c.length === 1 && !c[0].trim().includes('\n'))) emit(here(), cur.cells.map((c) => c[0].trim()).join('\t'));
+        else here().blocks.push(...cur.cells.flat());
+      }
+    } else if (cur.type === 'p' && !close) {
+      if (name === 't') cur.buf += text;
+      else if (name === 'tab' && !/\sw:val=/.test(m[4])) cur.buf += '\t'; // 带 val 的是制表位设置，不是字
+      else if (name === 'br' || name === 'cr') cur.buf += '\n';
+      else if (name === 'noBreakHyphen') cur.buf += '-';
+    }
   }
-  const unescape = (s) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
-  return unescape(paras.join('\n\n'));
+  return top.blocks.map(unescapeXml);
+}
+
+export async function docxToText(buf) {
+  const parts = [];
+  // 正文，再加脚注、尾注（课文的生词注释常写在那里）
+  for (const name of ['word/document.xml', 'word/footnotes.xml', 'word/endnotes.xml']) {
+    const xml = await unzipEntry(buf, name);
+    if (xml) parts.push(...docxBlocks(new TextDecoder().decode(xml)));
+    else if (name === 'word/document.xml') throw new UnsupportedFile('这个 Word 文件里没有正文');
+  }
+  return parts.filter((p) => p.trim()).join('\n\n');
 }
 
 export async function toText(filename, buf) {

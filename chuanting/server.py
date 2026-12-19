@@ -73,13 +73,16 @@ def meaning_of(tr: str) -> str:
 
 
 def make_card(item: dict, ctx: dict) -> dict | None:
-    segs = ai.make_cloze(ctx["sentence"], ctx["answer"])
+    # 以前扫描词表留下的“句子”里混着音标和中文，念出来是一串怪声：只留有用的那一小段
+    sentence = ctx["sentence"] if item["kind"] == "sentence" else extract.tidy_sentence(
+        ctx["sentence"], lambda s: ai.make_cloze(s, ctx["answer"]) is not None)
+    segs = ai.make_cloze(sentence, ctx["answer"])
     if not segs:
         return None
     return {
         "key": item["key"], "kind": item["kind"], "translation": item["translation"], "phonetic": item.get("phonetic", ""),
         "levelName": lx.LEVEL_NAMES.get(item.get("level") or "", ""), "isNew": item.get("state") is None,
-        "ctxId": ctx["id"], "sentence": ctx["sentence"], "answer": ctx["answer"], "segments": segs,
+        "ctxId": ctx["id"], "sentence": sentence, "answer": ctx["answer"], "segments": segs,
         "hint": ctx.get("hint", ""), "note": ctx.get("note", ""), "source": ctx.get("source", ""),
         "meaning": item["translation"] if item["kind"] == "sentence" else meaning_of(item["translation"]),
         "spoken_key": " ".join(SPOKEN.get(w, w) for w in item["key"].split()),
@@ -145,6 +148,13 @@ async def ensure_contexts(items: list[dict], cfg: dict) -> list[str]:
 
 # ---------- 扫描 ----------
 
+def recognise(content: str, sentences: list[str], analysis: dict) -> tuple[list[dict], dict]:
+    """认词。返回（候选，meta 里的两项）：list 这篇是词表；unknown 词典里没有、没列出来的词"""
+    unknown: list[str] = []
+    cands = [c.to_dict() for c in extract.extract(content, analysis=analysis, unknown=unknown)]
+    return cands, {"list": extract.is_word_list(sentences), "unknown": list(dict.fromkeys(unknown))[:60]}
+
+
 def scan_text(content: str, cfg: dict) -> tuple[list[dict], dict]:
     """AI 逐句分析（翻译、意群、本句释义）；AI 用不了或出错时，词组退回词典匹配。返回（候选，meta）"""
     sentences = extract.usable_sentences(content)
@@ -166,9 +176,9 @@ def scan_text(content: str, cfg: dict) -> tuple[list[dict], dict]:
             except Exception as e:  # 网络、解析之外的意外
                 warnings.append(f"AI 分析出错，词组改用词典匹配：{e.__class__.__name__}")
                 analysis = {}
-    cands = [c.to_dict() for c in extract.extract(content, analysis=analysis)]
+    cands, found = recognise(content, sentences, analysis)
     meta = {"phrases": source, "aiPhrases": sum(1 for c in cands if c["source"] == "ai" and c["kind"] == "phrase"),
-            "warnings": warnings, "sents": analysis.get("sents", [])}
+            "warnings": warnings, "sents": analysis.get("sents", []), **found}
     return cands, meta
 
 
@@ -239,12 +249,12 @@ async def api_add_doc(file: UploadFile | None = File(None), text: str = Form("")
     cands, meta = await asyncio.to_thread(scan_text, content, store.load_config())
     doc_id = store.add_doc(title or "未命名", filename, content, cands, meta)
     prefetch_sentences(content)
-    return api_doc(doc_id, None, None, False)
+    return api_doc(doc_id, None, None, None)
 
 
 def prefetch_sentences(content: str) -> None:
     cfg = store.load_config()["tts"]
-    tts.prefetch(extract.usable_sentences(content)[:300], cfg["voice"], cfg["rate"])
+    tts.prefetch([extract.readable(s) for s in extract.usable_sentences(content)[:300]], cfg["voice"], cfg["rate"])
 
 
 @app.post("/api/docs/{doc_id}/phrases")
@@ -256,7 +266,7 @@ async def api_rescan_phrases(doc_id: int):
     cands, meta = await asyncio.to_thread(scan_text, d["text"], store.load_config())
     store.update_doc(doc_id, cands, meta)
     prefetch_sentences(d["text"])
-    return api_doc(doc_id, None, None, False)
+    return api_doc(doc_id, None, None, None)
 
 
 @app.get("/api/docs")
@@ -266,15 +276,23 @@ def api_docs():
 
 @app.get("/api/docs/{doc_id}")
 def api_doc(doc_id: int, hide_level: str | None = Query(None), hide_rank: int | None = Query(None),
-            show_all: bool = Query(False)):
+            show_all: bool | None = Query(None)):
     d = store.get_doc(doc_id)
     if not d:
         err("文档不存在", 404)
+    if "list" not in d["meta"] and not d["meta"].get("sents"):
+        # 以前扫的：那时会漏词。没用 AI 分析过的，打开时重新认一遍
+        d["cands"], found = recognise(d["text"], extract.usable_sentences(d["text"]), {})
+        d["meta"] = {**d["meta"], **found}
+        store.update_doc(doc_id, d["cands"], d["meta"])
     cfg = store.load_config()["filter"]
     known = store.known_set()
     in_list = {r["key"] for r in store.q("SELECT key FROM items")}
+    fresh = [c for c in d["cands"] if c["key"] not in known]
+    if show_all is None:  # 词表里的词都是自己挑好的，默认一个不藏
+        show_all = bool(d["meta"].get("list"))
     if show_all:
-        cands = [c for c in d["cands"] if c["key"] not in known]
+        cands = fresh
     else:
         cands = extract.filter_candidates(d["cands"], hide_level or cfg["hide_level"],
                                           cfg["hide_rank"] if hide_rank is None else hide_rank, known)
@@ -283,7 +301,8 @@ def api_doc(doc_id: int, hide_level: str | None = Query(None), hide_rank: int | 
     order = {"phrase": 0, "word": 1}
     cands.sort(key=lambda c: (order[c["kind"]], -c["count"], -(c["rank"] or 10**6)))
     return {"id": d["id"], "title": d["title"], "filename": d["filename"], "chars": d["chars"],
-            "total": len(d["cands"]), "cands": cands,
+            "total": len(d["cands"]), "cands": cands, "showAll": show_all,
+            "hidden": sum(c["kind"] == "word" for c in fresh) - sum(c["kind"] == "word" for c in cands),
             "totalWords": sum(1 for c in d["cands"] if c["kind"] == "word"),
             "totalPhrases": sum(1 for c in d["cands"] if c["kind"] == "phrase"),
             "meta": {k: v for k, v in d["meta"].items() if k != "sents"}, "hasAnalysis": bool(d["meta"].get("sents"))}
@@ -307,7 +326,7 @@ def api_doc_sentences(doc_id: int):
 def dict_sentences(d: dict) -> list[dict]:
     """没经过 AI 分析时的逐句解析：原句 + 词典认出的词组（扫描时记下的例句位置）"""
     texts = extract.usable_sentences(d["text"])
-    index = {t: i for i, t in enumerate(texts)}
+    index = {extract.example_text(t): i for i, t in enumerate(texts)} | {t: i for i, t in enumerate(texts)}
     sents = [{"sid": i, "text": t, "zh": "", "units": []} for i, t in enumerate(texts)]
     for c in d["cands"]:
         if c["kind"] != "phrase" or c.get("basic"):
@@ -317,7 +336,7 @@ def dict_sentences(d: dict) -> list[dict]:
             if sid is None:
                 continue
             pieces = ex.get("pieces") or ai.original_pieces(c["key"], "phrase", ex["surface"])
-            segs = ai.make_cloze(ex["sentence"], pieces)
+            segs = ai.make_cloze(texts[sid], pieces)
             if not segs:
                 continue
             sents[sid]["units"].append({"pieces": [x["blank"] for x in segs if "blank" in x], "form": c["key"],
@@ -680,6 +699,8 @@ def api_review(body: dict = Body(...)):
 
 @app.get("/api/tts")
 async def api_tts(text: str, lang: str = "en", slow: bool = False):
+    if lang != "zh":
+        text = extract.readable(text)
     if not tts.speakable(text) or len(text) > 600:
         err("没有可朗读的文字，或者太长")
     cfg = store.load_config()["tts"]

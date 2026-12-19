@@ -52,6 +52,19 @@ test('单词：放得出来就只放一次；放不出来换百度，再不行�
   assert.deepEqual(log, ['baidu'], '句子直接用百度');
 });
 
+test('词表里扫出来的词没有句子，挖空就只剩“嘀”一声：直接读这个词；有句子的照旧', async () => {
+  const bare = setup({ youdao: 'ok', baidu: 'ok' });
+  await bare.Audio_.playCloze({ kind: 'word', key: 'abandon', spoken_key: 'abandon', answer: ['Abandoned'], sentence: 'Abandoned', segments: [{ blank: 'Abandoned' }] });
+  assert.deepEqual(bare.log, ['youdao']);
+  assert.equal(bare.Audio_.spoken({ key: 'abandon', spoken_key: 'abandon', answer: ['Abandoned'] }), 'Abandoned', '读的是要拼的那个形式，不是原形');
+  assert.equal(bare.Audio_.spoken({ drill: 'word', key: 'turn sb down', spoken_key: 'turn somebody down', answer: ['turn sb down'] }), 'turn somebody down');
+  const full = setup({ youdao: 'ok', baidu: 'ok' });
+  full.Audio_.beep = async () => { full.log.push('嘀'); };
+  await full.Audio_.playCloze({ kind: 'word', key: 'abandon', sentence: 'They abandon it.', segments: [{ t: 'They ' }, { blank: 'abandon' }, { t: ' it.' }] });
+  assert.deepEqual(full.log, ['baidu', '嘀', 'baidu']);
+  assert.equal(full.Audio_.bare({ kind: 'sentence', segments: [{ blank: 'He left.' }] }), false, '整句听写照旧读整句');
+});
+
 test('单词一直没声音：1.5 秒换百度；已经换到下一个词就不再管', async () => {
   mock.timers.enable({ apis: ['setTimeout'] });
   try {

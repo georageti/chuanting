@@ -263,12 +263,14 @@ export function createApi(db, { onScanProgress = () => {}, needDict = async () =
 
   // ---------- 卡片 ----------
   function makeCard(item, ctx) {
-    const segs = ai.makeCloze(ctx.sentence, ctx.answer);
+    // 以前扫描词表留下的“句子”里混着音标和中文，念出来是一串怪声：只留有用的那一小段
+    const sentence = item.kind === 'sentence' ? ctx.sentence : ex.tidySentence(ctx.sentence, (s) => !!ai.makeCloze(s, ctx.answer));
+    const segs = ai.makeCloze(sentence, ctx.answer);
     if (!segs) return null;
     return {
       key: item.key, kind: item.kind, translation: item.translation, phonetic: item.phonetic || '',
       levelName: lx.LEVEL_NAMES[item.level] || '', isNew: item.state == null,
-      ctxId: ctx.id, sentence: ctx.sentence, answer: ctx.answer, segments: segs,
+      ctxId: ctx.id, sentence, answer: ctx.answer, segments: segs,
       hint: ctx.hint || '', note: ctx.note || '', source: ctx.source || '',
       meaning: item.kind === 'sentence' ? item.translation : meaningOf(item.translation),
       spoken_key: item.key.split(' ').map((w) => SPOKEN[w] || w).join(' '),
@@ -314,6 +316,12 @@ export function createApi(db, { onScanProgress = () => {}, needDict = async () =
   }
 
   // ---------- 扫描 ----------
+  /** 认词。返回 [候选, meta 里的两项]：list 这篇是词表；unknown 词典里没有、没列出来的词 */
+  function recognise(content, sentences, analysis) {
+    const unknown = [];
+    const cands = ex.extract(content, analysis, 3, unknown);
+    return [cands, { list: ex.isWordList(sentences), unknown: [...new Set(unknown)].slice(0, 60) }];
+  }
   async function scanText(content, cfg) {
     await needDict();
     const sentences = ex.usableSentences(content);
@@ -333,19 +341,29 @@ export function createApi(db, { onScanProgress = () => {}, needDict = async () =
         }
       }
     }
-    const cands = ex.extract(content, analysis);
+    const [cands, found] = recognise(content, sentences, analysis);
     return [cands, { phrases: source, aiPhrases: cands.filter((c) => c.source === 'ai' && c.kind === 'phrase').length,
-      warnings, sents: analysis ? analysis.sents : [] }];
+      warnings, sents: analysis ? analysis.sents : [], ...found }];
   }
 
   async function docView(id, q) {
     const d = await db.get('docs', id);
     if (!d) err('文档不存在', 404);
+    if (d.meta?.list === undefined && !d.meta?.sents?.length) {
+      // 以前扫的：那时会漏词。没用 AI 分析过的，打开时重新认一遍
+      await needDict();
+      const [found, more] = recognise(d.text, ex.usableSentences(d.text), null);
+      d.cands = found;
+      d.meta = { ...d.meta, ...more };
+      await db.put('docs', d);
+    }
     const cfg = (await loadConfig()).filter;
     const known = await knownSet();
     const inList = new Set((await db.all('items')).map((i) => i.key));
     let cands = clone(d.cands);
-    if (q.get('show_all') === '1' || q.get('show_all') === 'true') cands = cands.filter((c) => !known.has(c.key));
+    const fresh = cands.filter((c) => !known.has(c.key)), words = (list) => list.filter((c) => c.kind === 'word').length;
+    const showAll = q.has('show_all') ? ['1', 'true'].includes(q.get('show_all')) : !!d.meta?.list; // 词表里的词都是自己挑好的，默认一个不藏
+    if (showAll) cands = fresh;
     else {
       const rank = q.has('hide_rank') ? parseInt(q.get('hide_rank'), 10) : cfg.hide_rank;
       cands = ex.filterCandidates(cands, q.get('hide_level') || cfg.hide_level, rank, known);
@@ -354,14 +372,14 @@ export function createApi(db, { onScanProgress = () => {}, needDict = async () =
     const order = { phrase: 0, word: 1 };
     cands.sort((a, b) => order[a.kind] - order[b.kind] || b.count - a.count || (b.rank || 1e6) - (a.rank || 1e6));
     const { sents, ...meta } = d.meta || {};
-    return { id: d.id, title: d.title, filename: d.filename, chars: d.chars, total: d.cands.length, cands,
+    return { id: d.id, title: d.title, filename: d.filename, chars: d.chars, total: d.cands.length, cands, showAll, hidden: words(fresh) - words(cands),
       totalWords: d.cands.filter((c) => c.kind === 'word').length, totalPhrases: d.cands.filter((c) => c.kind === 'phrase').length,
       meta, hasAnalysis: !!(sents && sents.length) };
   }
 
   function dictSentences(d) {
     const texts = ex.usableSentences(d.text);
-    const index = new Map(texts.map((t, i) => [t, i]));
+    const index = new Map([...texts.map((t, i) => [ex.exampleText(t), i]), ...texts.map((t, i) => [t, i])]);
     const sents = texts.map((t, i) => ({ sid: i, text: t, zh: '', units: [] }));
     for (const c of d.cands) {
       if (c.kind !== 'phrase' || c.basic) continue;
@@ -369,7 +387,7 @@ export function createApi(db, { onScanProgress = () => {}, needDict = async () =
         const sid = index.get(e.sentence);
         if (sid === undefined) continue;
         const pieces = e.pieces || ai.originalPieces(c.key, 'phrase', e.surface);
-        const segs = ai.makeCloze(e.sentence, pieces);
+        const segs = ai.makeCloze(texts[sid], pieces);
         if (!segs) continue;
         sents[sid].units.push({ pieces: segs.filter((x) => 'blank' in x).map((x) => x.blank), form: c.key,
           type: c.ptype || 'phrase', meaning: c.translation.split('；')[0].slice(0, 30), spans: ai.spans(segs) });

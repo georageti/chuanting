@@ -53,14 +53,24 @@ test('解锁声音：这次点按不算数就下次再试；不打断正要放�
   assert.deepEqual([wav.readUInt32LE(4), wav.readUInt32LE(40), wav.length], [1636, 1600, 1644]);
 });
 
-test('单词用有道的发音，句子和句子里的一段用百度；慢速、英音各有各的办法', () => {
+test('单词用有道的发音，句子、句子里的一段和慢速用百度', () => {
   assert.equal(word('look forward to'), 'https://dict.youdao.com/dictvoice?audio=look%20forward%20to&type=2');
   assert.match(CT.ttsUrl('She came'), /^https:\/\/fanyi\.baidu\.com.*spd=4/);
-  const a = CT.sharedAudio(word('slow', { slow: true }));
+  assert.match(word('slow', { slow: true }), /fanyi\.baidu\.com.*text=slow&spd=2/, '慢速是真的慢慢念，不是把录音拉长');
+  const a = CT.sharedAudio(youdao('slow') + '#0.85');
   assert.equal(a.src, youdao('slow'), '播放速度不发给服务器');
-  assert.equal(a.playbackRate, 0.75);
+  assert.equal(a.playbackRate, 0.85);
   assert.equal(CT.sharedAudio(word('slow')), a, '同一个词换速度不重新下载');
   assert.equal(a.playbackRate, 1);
+});
+
+test('音标、词性、中文不念出来', () => {
+  const said = (text, o) => new URL(CT.ttsUrl(text, o)).searchParams.get('text');
+  assert.equal(said('abandon /əˈbændən/ v. 放弃'), 'abandon');
+  assert.equal(said(' [fəˈnɒmɪnən] n. 现象 ubiquitous adj. 无处不在的'), 'ubiquitous');
+  assert.equal(said('He left the car. 他把车扔下了。'), 'He left the car.');
+  assert.equal(said('look forward to sth', { slow: true }), 'look forward to something');
+  assert.equal(said('It was a 5 p.m. train, wasn’t it?'), 'It was a 5 p.m. train, wasn’t it?', '普通句子一个字不动');
 });
 
 test('提前载好后面的词：轮到时用载好的那个播放器；正在放的不会被占用', () => {
@@ -113,7 +123,7 @@ test('有道没有的词、连不上有道：换百度；浏览器不让自动�
 
   assert.equal(CT.altUrl(word('tank'), { name: 'NotAllowedError' }), null);
   assert.equal(CT.altUrl(CT.ttsUrl('a whole sentence')), null, '百度也放不出来：app.js 改用手机自带的朗读');
-  assert.match(CT.altUrl(word('tank', { slow: true })), /fanyi\.baidu\.com.*text=tank&spd=2/);
+  assert.match(CT.altUrl(word('tank')), /fanyi\.baidu\.com.*text=tank&spd=4/);
   assert.equal(word('plane'), youdao('plane'), '偶尔一次不算连不上');
   const ok = CT.sharedAudio(word('plane'));
   ok.on.playing();
@@ -192,4 +202,17 @@ test('断网时直接用自带朗读，不去等在线的；读不出来时说�
     mock.timers.tick(3100);
     await p;
   } finally { mock.timers.reset(); nav.onLine = true; }
+});
+
+test('手机自带朗读：不用苹果那批搞怪的声音', () => {
+  const v = (name, lang) => ({ name, lang });
+  synth.getVoices = () => [v('Albert', 'en-US'), v('Bad News', 'en-US'), v('Bells', 'en-US'), v('Eddy (英语（美国）)', 'en-US'), v('Ting-Ting', 'zh-CN')];
+  nav.onLine = false;
+  CT.speak(word('apple'), never).catch(() => {});
+  assert.equal(synth.said.at(-1).voice.name, 'Eddy (英语（美国）)');
+  synth.getVoices = () => [v('English (India)', 'en_IN'), v('English (US)', 'en_US')];
+  CT.speak(word('apple'), never).catch(() => {});
+  assert.equal(synth.said.at(-1).voice.name, 'English (US)', '安卓写成 en_US');
+  synth.getVoices = () => [];
+  nav.onLine = true;
 });
