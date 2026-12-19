@@ -394,6 +394,7 @@ input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent);
 .known-list .chip button { display: grid; place-items: center; width: 24px; height: 24px; border: 0; border-radius: 50%; background: none; color: var(--muted); }
 .known-list .chip button:hover { background: var(--fill-3); color: var(--ink); }
 .known-list .chip button [data-i] { width: 14px; height: 14px; }
+.cands-rest { margin: var(--s-3) var(--s-1) 0; overflow-wrap: anywhere; }
 .empty { padding: var(--s-6); text-align: center; color: var(--muted); background: var(--card); border: 1px solid var(--line); border-radius: var(--r-md); }
 
 /* ---------------------------------------------------------------- 设置 */

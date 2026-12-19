@@ -139,8 +139,12 @@ const Audio_ = {
   fetchAudio(url) {
     return LOCAL ? window.CHUANTING.prefetchAudio(url) : fetch(url).then((r) => r.blob());
   },
+  /** 只有词、没有句子的卡（词表里扫出来的）：挖掉词就只剩“嘀”一声了，所以直接读这个词 */
+  bare(card) { return card.drill === 'word' || (card.kind !== 'sentence' && !card.segments.some((s) => s.t && /[A-Za-z0-9]/.test(s.t))); },
+  /** 这种卡读什么：要拼的那个形式（词表里写的是 Abandoned，就不能读成 abandon）；纯单词模式 sb / sth 读成 somebody / something */
+  spoken(card) { return card.drill === 'word' ? card.spoken_key || card.key : card.answer.join(' '); },
   prefetch(card) {
-    if (card.drill === 'word') { this.fetchAudio(this.url(card.spoken_key || card.key, { word: true })).catch(() => {}); return; }
+    if (this.bare(card)) { this.fetchAudio(this.url(this.spoken(card), { word: true })).catch(() => {}); return; }
     for (const s of card.segments) if (s.t && /[A-Za-z0-9]/.test(s.t)) this.fetchAudio(this.url(s.t)).catch(() => {});
     this.fetchAudio(this.url(card.sentence)).catch(() => {});
   },
@@ -194,8 +198,7 @@ const Audio_ = {
     const token = this.token;
     this.playing(true);
     try {
-      // 纯单词：只读单词或词组本身（sb / sth 读成 somebody / something）
-      if (card.drill === 'word') { await this.playUrl(this.url(card.spoken_key || card.key, { slow, word: true }), token); return; }
+      if (this.bare(card)) { await this.playUrl(this.url(this.spoken(card), { slow, word: true }), token); return; }
       if (P.mode === 'full' || card.kind === 'sentence') { await this.playUrl(this.url(card.sentence, { slow }), token); return; }
       for (const s of card.segments) {
         if (token !== this.token) return;
@@ -688,7 +691,8 @@ async function finish(correct) {
     if (token === P.token) { $('#next').disabled = false; $('#known-btn').disabled = !st.saved; if (word) TypeInput.focus(); else $('#next').focus(); Keyboard.show(typingSpot()); }
   }
   // 对战里拼对了不再读一遍：刚听过，接着就点下一个，从头重读只会听到半截，还把正在读的打断。没拼出来的再读一遍
-  if (token === P.token && !(P.battle && correct)) Audio_.say(word ? c.spoken_key || c.key : c.sentence, { word });
+  const bare = Audio_.bare(c);
+  if (token === P.token && !(P.battle && correct)) Audio_.say(bare ? Audio_.spoken(c) : c.sentence, { word: bare });
 }
 
 async function nextCard() {
@@ -894,7 +898,7 @@ async function openDoc(id) {
   if (D.doc?.id === id) {
     qs.set('hide_level', $('#f-level').value);
     qs.set('hide_rank', $('#f-rank').value);
-    if ($('#f-all').checked) qs.set('show_all', '1');
+    qs.set('show_all', $('#f-all').checked ? '1' : '0');
   }
   showDoc(await api(`/api/docs/${id}?${qs}`), D.doc?.id !== id);
 }
@@ -906,9 +910,10 @@ async function showDoc(doc, fresh) {
     $('#f-level').innerHTML = '<option value="none">不按等级</option>' + cfg.levels.map((l) => `<option value="${l.id}">${l.name}</option>`).join('');
     $('#f-level').value = cfg.filter.hide_level || 'none';
     $('#f-rank').value = String(cfg.filter.hide_rank);
-    $('#f-all').checked = false;
   }
-  doc.cands = doc.cands.filter((c) => c.kind === 'word'); // 词组在“逐句解析”里按句子勾选
+  $('#f-all').checked = doc.showAll;
+  const isList = doc.meta?.list;
+  if (!isList) doc.cands = doc.cands.filter((c) => c.kind === 'word'); // 文章里的词组在“逐句解析”里按句子勾选；词表里的和单词列在一起
   D.doc = doc;
   D.selected = new Set(doc.cands.filter((c) => !c.inList).map((c) => c.key));
   $('#doc-home').hidden = true;
@@ -916,7 +921,10 @@ async function showDoc(doc, fresh) {
   $('#doc-title').textContent = doc.title;
 
   const src = { ai: '已由 AI 逐句分析', mixed: '前半部分由 AI 逐句分析，其余用词典识别', dict: '没有经过 AI 分析，词组只用了词典匹配' }[doc.meta?.phrases || 'dict'];
-  $('#doc-summary').textContent = `共识别 ${doc.totalWords} 个生词，按当前筛选显示 ${doc.cands.length} 个；另有 ${doc.totalPhrases} 个词组，在“逐句解析”里勾选。${src}。`;
+  const found = isList ? `这是一份词表，认出 ${doc.totalWords} 个单词、${doc.totalPhrases} 个词组`
+    : `共识别 ${doc.totalWords} 个生词`;
+  $('#doc-summary').textContent = found + (doc.hidden ? `，按当前筛选藏起了 ${doc.hidden} 个简单的` : '')
+    + (isList ? '。' : `；另有 ${doc.totalPhrases} 个词组，在“逐句解析”里勾选。`) + `${src}。`;
   $('#rescan').hidden = doc.meta?.phrases === 'ai' && doc.total > 0;
   if (fresh && doc.meta?.warnings?.length) toast(doc.meta.warnings.map((w) => (/^没有用 AI 分析.*还没有填/.test(w)
     ? '扫好了。没填 AI 的 Key，词组先用词典认，单词照样能练；想认出更多词组，再到“设置”里填。' : w)).join('；'), 6000);
@@ -1130,15 +1138,20 @@ function renderCands() {
           ${c.count > 1 ? `<span class="chip chip--plain">出现 ${c.count} 次</span>` : ''}
           ${c.inList ? '<span class="chip chip--accent">已在生词本</span>' : ''}</div>
         <div class="tr">${c.ctx ? `<span class="ctx">本文：${esc(c.ctx)}</span> · ` : ''}${esc(c.translation)}</div>
-        <div class="ex">${highlight(c.examples[0]?.sentence || '', c.examples[0]?.surface || '')}</div>
+        ${c.examples[0] && c.examples[0].sentence !== c.examples[0].surface ? `<div class="ex">${highlight(c.examples[0].sentence, c.examples[0].surface)}</div>` : ''}
       </div>
       <div class="side-btns"><button class="icon-btn say" aria-label="朗读 ${esc(c.key)}"><i data-i="volume-2"></i></button>${c.inList ? '' : '<button class="text-btn known">会了</button>'}</div>
     </div>`).join('') + '</div>';
-  $('#cands').innerHTML = block('生词', cands)
+  const { hidden = 0, meta } = D.doc, unknown = meta?.unknown || [];
+  // 藏起来的、词典里没有的都说清楚，不然看着像没扫全
+  const rest = (hidden ? `<p class="cands-rest muted">还有 ${hidden} 个简单的词没列出来。<button class="link" id="show-hidden">全部显示</button></p>` : '')
+    + (unknown.length ? `<p class="cands-rest muted">词典里没有、没列进来的：${unknown.map(esc).join('、')}。想要哪个，到“逐句解析”里选中它就能加。</p>` : '');
+  $('#cands').innerHTML = (block('词组', cands.filter((c) => c.kind === 'phrase')) + block('生词', cands.filter((c) => c.kind === 'word'))
     || (D.doc.totalWords === 0
       ? '<div class="empty">这篇文档尚未识别出单词。可以在“逐句解析”查看原文，或点“用 AI 重新分析”重试。</div>'
-      : '<div class="empty">按当前筛选没有生词了。可以降低隐藏等级，或者勾选“显示全部”。</div>');
+      : hidden ? '<div class="empty">认出的词都比较简单，按当前筛选藏起来了。</div>' : '<div class="empty">没有要学的生词了。</div>')) + rest;
   icons($('#cands'));
+  $('#show-hidden')?.addEventListener('click', () => { $('#f-all').checked = true; openDoc(D.doc.id); });
   $$('#cands .cand').forEach((row) => {
     const key = row.dataset.key;
     row.querySelector('input').addEventListener('change', (e) => { e.target.checked ? D.selected.add(key) : D.selected.delete(key); updateSel(); });

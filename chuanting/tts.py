@@ -169,7 +169,7 @@ async def card_audio(card: dict, cfg: dict, pause_ms: int) -> bytes:
         return bytes(pcm)
     full = cfg.get("study", {}).get("read_mode") == "full"
     parts: list = []
-    if full:
+    if full or not any(speakable(seg.get("t", "")) for seg in card["segments"]):  # 词表里的词没有句子，挖空就只剩“嘀”一声了
         parts.append(synth(card["sentence"], voice, rate))
     else:
         for seg in card["segments"]:

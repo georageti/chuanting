@@ -36,7 +36,7 @@ export function word(w) {
   return { w, phonetic: row[0], translation: row[1], tags, rank: row[3] || 0, level: levelOf(tags) };
 }
 
-const form = (f) => (Object.prototype.hasOwnProperty.call(FORMS, f) ? FORMS[f] : null);
+export const form = (f) => (Object.prototype.hasOwnProperty.call(FORMS, f) ? FORMS[f] : null);
 
 const SUFFIXES = [['ies', 'y'], ['ied', 'y'], ['ves', 'f'], ['es', ''], ['s', ''],
   ['ed', ''], ['ed', 'e'], ['d', ''], ['ing', ''], ['ing', 'e'], ['ly', '']];

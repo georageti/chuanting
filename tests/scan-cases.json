@@ -1,0 +1,539 @@
+{
+ "scan": [
+  {
+   "name": "音标、词性、中文：每行一个词，音标去掉",
+   "text": "abandon /əˈbændən/ v. 放弃\nphenomenon [fəˈnɒmɪnən] n. 现象\nAbility n. 能力\nAboard adv. 在船上",
+   "sentences": [
+    "abandon v. 放弃",
+    "phenomenon n. 现象",
+    "Ability n. 能力",
+    "Aboard adv. 在船上"
+   ],
+   "has": [
+    "abandon",
+    "phenomenon",
+    "ability",
+    "aboard"
+   ],
+   "no": [],
+   "examples": {
+    "abandon": [
+     "abandon"
+    ]
+   },
+   "list": true
+  },
+  {
+   "name": "音标不会被切成假单词",
+   "text": "comment [ˈkɒment] n. 评论\ndepend /dɪˈpend/ v. 依靠\ninvent 英 [ɪnˈvent] 美 [ɪnˈvent] v. 发明\ntent [tent] n. 帐篷",
+   "sentences": [
+    "comment n. 评论",
+    "depend v. 依靠",
+    "invent v. 发明",
+    "tent n. 帐篷"
+   ],
+   "has": [
+    "comment",
+    "depend",
+    "invent",
+    "tent"
+   ],
+   "no": [
+    "ment",
+    "pend",
+    "vent"
+   ],
+   "list": true
+  },
+  {
+   "name": "编号的各种写法",
+   "text": "1. abandon 放弃\n2.Ability 能力\n3、Abnormal 反常的\n4 aboard 在船上\n(5) Abolish 废除\n⑥ absurd 荒谬的",
+   "sentences": [
+    "abandon 放弃",
+    "Ability 能力",
+    "Abnormal 反常的",
+    "aboard 在船上",
+    "Abolish 废除",
+    "absurd 荒谬的"
+   ],
+   "has": [
+    "abandon",
+    "ability",
+    "abnormal",
+    "aboard",
+    "abolish",
+    "absurd"
+   ],
+   "no": [],
+   "list": true
+  },
+  {
+   "name": "没有中文、大写、全大写",
+   "text": "Abandon\nAbility\nABNORMAL\nGive up",
+   "sentences": [
+    "Abandon",
+    "Ability",
+    "ABNORMAL",
+    "Give up"
+   ],
+   "has": [
+    "abandon",
+    "ability",
+    "abnormal",
+    "give up"
+   ],
+   "no": [],
+   "list": true
+  },
+  {
+   "name": "一行用逗号隔开",
+   "text": "abandon, Ability, abnormal, Aboard",
+   "sentences": [
+    "abandon",
+    "Ability",
+    "abnormal",
+    "Aboard"
+   ],
+   "has": [
+    "abandon",
+    "ability",
+    "abnormal",
+    "aboard"
+   ],
+   "no": [],
+   "list": true
+  },
+  {
+   "name": "一行排了两栏",
+   "text": "abandon v. 放弃 Ability n. 能力\nabsurd adj. 荒谬的 & n. 荒诞 abolish vt. 废除",
+   "sentences": [
+    "abandon v. 放弃",
+    "Ability n. 能力",
+    "absurd adj. 荒谬的 & n. 荒诞",
+    "abolish vt. 废除"
+   ],
+   "has": [
+    "abandon",
+    "ability",
+    "absurd",
+    "abolish"
+   ],
+   "no": [],
+   "list": true
+  },
+  {
+   "name": "粘在一起",
+   "text": "abandon放弃ability能力abnormal反常的",
+   "sentences": [
+    "abandon 放弃",
+    "ability 能力",
+    "abnormal 反常的"
+   ],
+   "has": [
+    "abandon",
+    "ability",
+    "abnormal"
+   ],
+   "no": [],
+   "list": true
+  },
+  {
+   "name": "意思写在下一行",
+   "text": "Abandon\n放弃\nAbility\n能力",
+   "sentences": [
+    "Abandon 放弃",
+    "Ability 能力"
+   ],
+   "has": [
+    "abandon",
+    "ability"
+   ],
+   "no": [],
+   "list": true
+  },
+  {
+   "name": "词表里夹着一行别的",
+   "text": "abandon\nability\n(be) fond of\nabnormal\nAboard\nThis unit is hard.",
+   "has": [
+    "abandon",
+    "ability",
+    "fond of",
+    "abnormal",
+    "aboard"
+   ],
+   "no": [],
+   "list": true
+  },
+  {
+   "name": "about 这种简单词也是特意列的",
+   "text": "about prep. 关于\nafter 在……之后\ngo v. 去",
+   "sentences": [
+    "about prep. 关于",
+    "after 在……之后",
+    "go v. 去"
+   ],
+   "has": [
+    "about",
+    "after",
+    "go"
+   ],
+   "no": [],
+   "list": true
+  },
+  {
+   "name": "词典里没有的，用词表里写的意思",
+   "text": "kombucha n. 康普茶\ndeepfake 深度伪造\nclimate anxiety 气候焦虑",
+   "has": [
+    "kombucha",
+    "deepfake",
+    "climate anxiety"
+   ],
+   "no": [],
+   "tr": {
+    "kombucha": "n. 康普茶",
+    "climate anxiety": "气候焦虑"
+   },
+   "list": true
+  },
+  {
+   "name": "词条后面跟着例句",
+   "text": "abandon v. 放弃 He abandoned the old car. 他把旧车扔了。\nreluctant adj. 不情愿的\nShe was reluctant to leave.",
+   "sentences": [
+    "abandon v. 放弃",
+    "He abandoned the old car. 他把旧车扔了。",
+    "reluctant adj. 不情愿的",
+    "She was reluctant to leave."
+   ],
+   "has": [
+    "abandon",
+    "reluctant"
+   ],
+   "no": [],
+   "examples": {
+    "abandon": [
+     "He abandoned the old car."
+    ]
+   },
+   "list": false
+  },
+  {
+   "name": "词组表",
+   "text": "give up 放弃\nlook forward to 期待\nTake off 起飞",
+   "sentences": [
+    "give up 放弃",
+    "look forward to 期待",
+    "Take off 起飞"
+   ],
+   "has": [
+    "give up",
+    "look forward to",
+    "take off"
+   ],
+   "no": [],
+   "list": true
+  },
+  {
+   "name": "英文解释",
+   "text": "Abandon: to leave somebody\nAbility - the power to do something\nAbsurd: very silly",
+   "sentences": [
+    "Abandon: to leave somebody",
+    "Ability - the power to do something",
+    "Absurd: very silly"
+   ],
+   "has": [
+    "abandon",
+    "ability",
+    "absurd"
+   ],
+   "no": [],
+   "list": false
+  },
+  {
+   "name": "标题单独成句，里面的词也收",
+   "text": "The Reluctant Baker\nLast spring, Mia was reluctant to give up her job at the bank in town.",
+   "sentences": [
+    "The Reluctant Baker",
+    "Last spring, Mia was reluctant to give up her job at the bank in town."
+   ],
+   "has": [
+    "reluctant",
+    "baker"
+   ],
+   "no": [
+    "mia"
+   ],
+   "list": false
+  },
+  {
+   "name": "全大写的标题",
+   "text": "GOVERNMENT ANNOUNCES STIMULUS\nThe plan was unveiled on Monday after weeks of talks in the capital.",
+   "has": [
+    "government",
+    "announce",
+    "stimulus",
+    "unveil"
+   ],
+   "no": [],
+   "list": false
+  },
+  {
+   "name": "人名还是不收",
+   "text": "On Monday Mr. Baker met J. K. Rowling and John Smith near Turkey Street. They talked.",
+   "sentences": [
+    "On Monday Mr. Baker met J. K. Rowling and John Smith near Turkey Street.",
+    "They talked."
+   ],
+   "has": [
+    "meet"
+   ],
+   "no": [
+    "baker",
+    "smith",
+    "john",
+    "turkey"
+   ],
+   "list": false
+  },
+  {
+   "name": "PDF 行尾断词",
+   "text": "The govern-\nment announced an unprec-\nedented stimulus for the well-\nknown Anglo-\nSaxon museum.",
+   "sentences": [
+    "The government announced an unprecedented stimulus for the well-known Anglo-Saxon museum."
+   ],
+   "has": [
+    "government",
+    "unprecedented",
+    "stimulus"
+   ],
+   "no": [
+    "ment",
+    "edented"
+   ],
+   "list": false
+  },
+  {
+   "name": "连字、重音、全角、弯引号",
+   "text": "The ﬁrst oﬃcer’s naïve façade; a ｃａｆé on the corner didn‘t help.",
+   "sentences": [
+    "The first officer’s naive facade; a cafe on the corner didn’t help."
+   ],
+   "has": [
+    "naive",
+    "facade",
+    "cafe",
+    "corner"
+   ],
+   "no": [
+    "cer"
+   ],
+   "list": false
+  },
+  {
+   "name": "看不见的字符",
+   "text": "un­prece​dented stimulus",
+   "sentences": [
+    "unprecedented stimulus"
+   ],
+   "has": [
+    "unprecedented",
+    "stimulus"
+   ],
+   "no": [],
+   "list": true
+  },
+  {
+   "name": "带连字符的词拆开认",
+   "text": "The government-backed scheme was eco-friendly.",
+   "has": [
+    "government",
+    "back",
+    "friendly"
+   ],
+   "no": [],
+   "list": false
+  },
+  {
+   "name": "词典里没有的词要告诉用户",
+   "text": "The floccinaucinihilipilification of kombucha shocked Zendaya and the chatbots.",
+   "has": [
+    "shock"
+   ],
+   "no": [
+    "kombucha"
+   ],
+   "unknown": [
+    "floccinaucinihilipilification",
+    "kombucha"
+   ],
+   "list": false
+  },
+  {
+   "name": "中英对照的文章",
+   "text": "Mia left the harbour. 米娅离开了港口。 She was reluctant.\n她很不情愿。\nThe bakery thrived.",
+   "sentences": [
+    "Mia left the harbour. 米娅离开了港口。",
+    "She was reluctant.",
+    "她很不情愿。",
+    "The bakery thrived."
+   ],
+   "has": [
+    "harbour",
+    "reluctant",
+    "thrive"
+   ],
+   "no": [],
+   "examples": {
+    "harbour": [
+     "Mia left the harbour."
+    ]
+   },
+   "list": false
+  },
+  {
+   "name": "文章的软换行照旧合并",
+   "text": "She turned\nthe offer down at once.\nDr. Smith arrived later.",
+   "sentences": [
+    "She turned the offer down at once.",
+    "Dr. Smith arrived later."
+   ],
+   "has": [
+    "turn sb down"
+   ],
+   "no": [
+    "smith"
+   ],
+   "list": false
+  },
+  {
+   "name": "行首碰巧是年份，不断开",
+   "text": "The war ended in\n1945 when the treaty was finally signed.",
+   "sentences": [
+    "The war ended in 1945 when the treaty was finally signed."
+   ],
+   "has": [
+    "treaty"
+   ],
+   "no": [],
+   "list": false
+  },
+  {
+   "name": "课本单词表",
+   "text": "Unit 3\n△Laos /laʊs/ 老挝\n*fare [feə(r)] n. 费用\ntransport  n.&vt. 运送；运输\nprefer vt. (preferred, preferred) 更喜欢\nmake up one's mind 下决心\ngive in 投降",
+   "sentences": [
+    "Unit 3",
+    "Laos 老挝",
+    "fare n. 费用",
+    "transport n.&vt. 运送；运输",
+    "prefer vt. (preferred, preferred) 更喜欢",
+    "make up one's mind 下决心",
+    "give in 投降"
+   ],
+   "has": [
+    "laos",
+    "fare",
+    "transport",
+    "prefer",
+    "make up one's mind",
+    "give in"
+   ],
+   "no": [
+    "lao",
+    "one",
+    "give",
+    "mind"
+   ],
+   "tr": {
+    "laos": "老挝"
+   },
+   "list": true
+  },
+  {
+   "name": "中文写在前面",
+   "text": "放弃 abandon\n能力：Ability\n3. 荒谬的 absurd",
+   "sentences": [
+    "abandon 放弃",
+    "Ability 能力",
+    "absurd 荒谬的"
+   ],
+   "has": [
+    "abandon",
+    "ability",
+    "absurd"
+   ],
+   "no": [],
+   "examples": {
+    "ability": [
+     "Ability"
+    ]
+   },
+   "list": true
+  },
+  {
+   "name": "表格",
+   "text": "| 单词 | 释义 |\n|---|---|\n| abandon | 放弃 |\n| Ability | 能力 |",
+   "sentences": [
+    "单词 | 释义",
+    "abandon 放弃",
+    "Ability 能力"
+   ],
+   "has": [
+    "abandon",
+    "ability"
+   ],
+   "no": [],
+   "list": true
+  },
+  {
+   "name": "对话",
+   "text": "Tom: How was the harbour?\nMary: It was splendid.",
+   "sentences": [
+    "Tom: How was the harbour?",
+    "Mary: It was splendid."
+   ],
+   "has": [
+    "harbour",
+    "splendid"
+   ],
+   "no": [],
+   "list": false
+  }
+ ],
+ "read": [
+  [
+   "abandon /əˈbændən/ v. 放弃",
+   "abandon"
+  ],
+  [
+   "[kənˈstrʌkʃn] n. 建造",
+   "[kənˈstrʌkʃn] n. 建造"
+  ],
+  [
+   "He left. 他走了。",
+   "He left."
+  ],
+  [
+   "give sb. a hand 帮某人",
+   "give somebody a hand"
+  ],
+  [
+   "（ability）能力：",
+   "ability"
+  ],
+  [
+   "英语词表",
+   "英语词表"
+  ],
+  [
+   "He said \"go\" at 5 p.m. (really?)",
+   "He said \"go\" at 5 p.m. (really?)"
+  ],
+  [
+   "adj. 反常的 & n. 怪人 abnormal",
+   "abnormal"
+  ],
+  [
+   " /əˈbændən/ v. 放弃 phenomenon [fəˈnɒmɪnən] n. 现象",
+   "phenomenon"
+  ]
+ ]
+}

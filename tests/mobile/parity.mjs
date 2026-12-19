@@ -14,6 +14,7 @@ const load = (n) => JSON.parse(gunzipSync(readFileSync(path.join(ROOT, 'mobile/d
 lx.init({ words: load('words.json.gz'), forms: load('forms.json.gz'), phrases: load('phrases.json.gz') });
 
 const TEXTS = [
+  ...JSON.parse(readFileSync(path.join(ROOT, 'tests/scan-cases.json'), 'utf8')).scan.map((c) => c.text),
   Array.from({ length: 723 }, (_, i) => ['painstaking', 'ubiquitous', 'ephemeral', 'in fact'][i % 4]).join('\n'),
   'painstaking ' + 'ubiquitous ephemeral reluctant '.repeat(180) + 'eloquent',
   readFileSync(path.join(ROOT, 'tests/sample.txt'), 'utf8'),
